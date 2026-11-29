@@ -115,3 +115,59 @@ def test_safe_upload_name_blocks_windows_device_names():
     for ok in ("constants.md", "console-notes.md", "nullary.md",
                "report-2026.pdf", "普通文档.docx"):
         assert _safe_upload_name(ok) == ok, ok
+
+
+def test_search_array_params_do_not_crash(tmp_path):
+    """tag/query/in sent as JSON arrays used to pierce into `.lower()` as a
+    bare 500 — user JSON must never reach the pipeline uncoerced. Exercised
+    end-to-end over a real request, not by grepping the source."""
+    import json as _json
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from loci.http_api import Audit, QueryLog, Server, _auth_table, _make_handler
+    import loci.config as config
+
+    class Brain:
+        _config_error = None
+        _retriever = None
+        _cfg = None
+        _store = None
+
+        def search_payload(self, query, k=None, tag=None, path_contains=None):
+            seen.append((query, tag, path_contains))
+            return {"result": "(no results)", "hits": []}
+
+    seen: list = []
+    cfg = config.Config()
+    for section, values in config.DEFAULTS.items():
+        getattr(cfg, section).update(values)
+    cfg.memories["path"] = str(tmp_path)
+    cfg.store["path"] = str(tmp_path / "chroma")
+    cfg.http["icons"] = str(tmp_path / "icons")
+
+    entries = _auth_table(cfg)
+    token = entries[0]["token"]
+    srv = Server(("127.0.0.1", 0),
+                 _make_handler(Brain(), cfg, entries, Audit(), QueryLog()))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        body = _json.dumps({"query": ["x", "y"], "tag": ["a", "b"],
+                            "in": ["p"]}).encode()
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{srv.server_address[1]}/search", data=body,
+            method="POST", headers={"Authorization": f"Bearer {token}",
+                                    "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                assert r.status == 200
+                assert _json.loads(r.read())["hits"] == []
+        except urllib.error.HTTPError as e:          # the old bare 500
+            pytest.fail(f"array params crashed the handler: HTTP {e.code} "
+                        f"{e.read()[:120]!r}")
+        # every parameter reached the pipeline as a STRING
+        assert all(isinstance(v, str) for v in seen[0]), seen[0]
+    finally:
+        srv.shutdown()
+        srv.server_close()
