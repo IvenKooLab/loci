@@ -153,6 +153,25 @@ def _fold_dir_name(wanted: Path) -> None:
         pass                                   # cosmetic: never fail a save over it
 
 
+def _fold_file_name(wanted: Path) -> None:
+    """Spell the record file on disk the way keys are spelled now.
+
+    The sibling of `_fold_dir_name`, for the file itself. On a
+    case-insensitive volume a legacy `Order-42.json` IS the path
+    `order-42.json`: writing the wanted spelling lands on the old file and
+    keeps its old on-disk name, and the stale-cleanup below rightly refuses
+    to delete it (same file) — so the record stayed under the legacy
+    spelling forever, which is what the listing kept showing."""
+    try:
+        actual = next((f for f in wanted.parent.iterdir()
+                       if f.is_file() and f.name.casefold() == wanted.name.casefold()),
+                      None)
+        if actual is not None and actual.name != wanted.name:
+            os.rename(actual, wanted)
+    except OSError:
+        pass                                   # cosmetic: never fail a save over it
+
+
 def save(cfg, type_: str, key: str, data) -> str:
     """Write one record; last write wins. Returns the file path."""
     if not isinstance(data, (dict, list)):
@@ -165,6 +184,7 @@ def save(cfg, type_: str, key: str, data) -> str:
     # unique tmp per writer + replace retries on Windows (a concurrent reader
     # holds the target open and the rename fails WinError 5 without them)
     fsutil.atomic_write(path, blob)
+    _fold_file_name(path)
     _fold_dir_name(path.parent)
     # a record first saved under the collision-prone name moves with it —
     # unless that name was a truncated one: two long keys shared it, and a
