@@ -43,6 +43,19 @@ HELP = """\
   /quit         leave the demo"""
 
 
+def _owned(dest: Path) -> bool:
+    """Did loci create `dest` from nothing, at this very path?
+
+    The stamp records where it was written, so copying the demo directory's
+    contents into a notes folder of your own does not make loci the owner of
+    that folder — and a moved demo directory is no longer cleared either."""
+    try:
+        recorded = (dest / STAMP).read_text(encoding="utf-8").partition("\npath: ")[2]
+    except OSError:
+        return False
+    return recorded.strip() == str(dest.resolve())
+
+
 def ensure_corpus(dest: Path, reset: bool = False) -> tuple[int, bool]:
     """Copy the bundled notes to `dest` unless they are already there.
     Returns (file count, copied) — an existing corpus is left alone so edits
@@ -52,8 +65,24 @@ def ensure_corpus(dest: Path, reset: bool = False) -> tuple[int, bool]:
     if dest.exists() and not dest.is_dir():
         raise SystemExit(f"loci: {dest} exists and is not a directory — "
                          "pass --dir a directory for the sample notes")
+    # --reset promises the pristine copy, which means clearing the directory.
+    # That is only safe where everything in it is demo scratch: a directory
+    # loci created from nothing, stamped at first copy. Anywhere else — a
+    # --dir pointed at notes of the user's own, a directory an older loci
+    # filled — reset puts the bundled files back and leaves the rest alone.
+    if reset and _owned(dest):
+        try:
+            shutil.rmtree(dest)
+        except OSError as e:
+            raise SystemExit(f"loci: cannot reset {dest}: {e}") from e
     if reset or not dest.exists() or not any(dest.rglob("*.md")):
+        fresh = not dest.exists()
         shutil.copytree(CORPUS, dest, dirs_exist_ok=True)
+        if fresh:
+            (dest / STAMP).write_text(
+                "This directory was created by `loci demo`: `loci demo --reset` "
+                "replaces everything in it with the pristine sample notes.\n"
+                f"path: {dest.resolve()}\n", encoding="utf-8")
         copied = True
     else:
         copied = False

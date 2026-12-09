@@ -2,11 +2,18 @@
 network — that is the entire point of shipping it."""
 from __future__ import annotations
 
+import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
 from loci import cli, demo
+
+
+def _bundled() -> list[Path]:
+    return sorted(p.relative_to(demo.CORPUS) for p in demo.CORPUS.rglob("*")
+                  if p.is_file())
 
 
 def test_corpus_ships_with_the_package():
@@ -124,3 +131,62 @@ def test_ensure_corpus_refuses_a_file_even_on_reset(tmp_path):
     with pytest.raises(SystemExit, match="not a directory"):
         demo.ensure_corpus(target, reset=True)
     assert target.read_text(encoding="utf-8") == "x"
+
+
+def test_reset_restores_the_pristine_corpus_where_loci_created_the_directory(tmp_path):
+    """`--reset` is documented as "restore the pristine sample notes,
+    discarding edits" — but it only copied the bundled files over what was
+    there, so a note added to the demo directory outlived every reset."""
+    dest = tmp_path / "notes"
+    demo.ensure_corpus(dest)                       # did not exist: loci's own
+    (dest / "my-scratch.md").write_text("# my own scratch note\n", encoding="utf-8")
+    (dest / "scratch-dir").mkdir()
+    (dest / "scratch-dir" / "x.txt").write_text("x", encoding="utf-8")
+    (dest / "projects" / "aurora" / "decisions.md").unlink()
+
+    files, copied = demo.ensure_corpus(dest, reset=True)
+
+    assert copied
+    assert not (dest / "my-scratch.md").exists()
+    assert not (dest / "scratch-dir").exists()
+    after = sorted(p.relative_to(dest) for p in dest.rglob("*") if p.is_file())
+    assert after == sorted(_bundled() + [Path(demo.STAMP)])    # pristine, nothing else
+    assert files == sum(1 for p in demo.CORPUS.rglob("*.md"))
+
+
+def test_reset_leaves_alone_a_directory_loci_did_not_create(tmp_path):
+    """--dir can point anywhere. Clearing it is only right where everything
+    in it is demo scratch; in a directory that was there first, reset puts
+    the bundled files back and touches nothing else."""
+    dest = tmp_path / "my-notes"
+    dest.mkdir()
+    keep = dest / "data.csv"
+    keep.write_text("year,rain\n2024,900\n", encoding="utf-8")
+    demo.ensure_corpus(dest)                       # no .md yet: sample merged in
+    assert not (dest / demo.STAMP).exists()        # never stamped: not loci's
+    (dest / "projects" / "aurora" / "decisions.md").write_text("edited\n", encoding="utf-8")
+    own = dest / "projects" / "aurora" / "mine.md"
+    own.write_text("# my own project note\n", encoding="utf-8")
+
+    demo.ensure_corpus(dest, reset=True)
+
+    assert keep.read_text(encoding="utf-8") == "year,rain\n2024,900\n"
+    assert own.read_text(encoding="utf-8") == "# my own project note\n"
+    assert "SHT45" in (dest / "projects" / "aurora" / "decisions.md").read_text(
+        encoding="utf-8")                          # the bundled file is back
+
+
+def test_a_copied_stamp_does_not_make_loci_the_owner(tmp_path):
+    """Copy the demo directory's contents into a notes folder of your own and
+    the stamp comes along. It names the directory it was written for."""
+    demo_dir = tmp_path / "demo"
+    demo.ensure_corpus(demo_dir)
+    notes = tmp_path / "real-notes"
+    notes.mkdir()
+    shutil.copytree(demo_dir, notes, dirs_exist_ok=True)
+    assert (notes / demo.STAMP).is_file()          # precondition: it travelled
+    (notes / "important.md").write_text("mine", encoding="utf-8")
+
+    demo.ensure_corpus(notes, reset=True)
+
+    assert (notes / "important.md").read_text(encoding="utf-8") == "mine"
