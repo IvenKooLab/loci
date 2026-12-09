@@ -876,13 +876,34 @@ fn file_mtime_str(p: &Path) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
+/// The name a new note is given before `.md`: the time to the second, then
+/// the title's slug — `20261209-143000-架构决策`. The time is the filename
+/// on purpose: loci-dsh's timeline reads it back from there.
+fn note_base_name(title: &str) -> String {
+    let (y, mo, d, h, mi, sec) = now_datetime();
+    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{sec:02}-{}", slugify(title))
+}
+
+/// The title's slug, the way loci.memories.slugify makes it: a run of
+/// anything but letters, digits, `_` and `-` is one `-`, the letters of every
+/// script stay (`架构决策` used to come out as nothing), 48 characters at
+/// most — else "memory".
 fn slugify(text: &str) -> String {
-    let cleaned: String = text
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    cleaned.split('-').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-")
+    let mut slug = String::new();
+    let mut pending_dash = false;
+    for c in text.trim().chars() {
+        if c.is_alphanumeric() || c == '_' || c == '-' {
+            if pending_dash {
+                slug.push('-');
+            }
+            pending_dash = false;
+            slug.push(c);
+        } else {
+            pending_dash = true;
+        }
+    }
+    let slug: String = slug.trim_matches('-').to_lowercase().chars().take(48).collect();
+    if slug.is_empty() { "memory".into() } else { slug }
 }
 
 fn index_one(state: &ConsoleState, path: &Path) -> Result<usize> {
@@ -951,15 +972,14 @@ fn remember_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     let title = note_title(&text, body.get("title"));
 
     std::fs::create_dir_all(&state.memories).ok();
-    let (y, mo, d, h, mi, sec) = now_datetime();
-    let base = format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{sec:02}-{}", slugify(&title));
+    let base = note_base_name(&title);
     let mut path = state.memories.join(format!("{base}.md"));
     let mut n = 2;
     while path.exists() {                       // two IDEs writing in the same second
         path = state.memories.join(format!("{base}-{n}.md"));
         n += 1;
     }
-    let iso = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}");
+    let iso = stamp(unix_now());
     let front = note_front(&tags, &iso, &title);
     let tmp = path.with_extension("md.tmp");
     if std::fs::write(&tmp, format!("{front}# {title}\n\n{text}\n")).is_err() {
@@ -1151,8 +1171,7 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         }
         None => {
             let title = note_title(&text, body.get("title"));
-            let ts = std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            let ts = unix_now();
             let mut path = state.memories.join(format!("{ts}-{}.md", slugify(&title)));
             let mut n = 2;
             while path.exists() {
@@ -1497,18 +1516,54 @@ mod tests {
         assert!(!st.memories.join(".trash").is_dir() || std::fs::read_dir(st.memories.join(".trash")).unwrap().next().is_none());
     }
 
-    // ---- what a new note's frontmatter is made of ----
+    /// The notes in a fresh state's memories directory, by name.
+    fn memory_files(st: &ConsoleState) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&st.memories).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        names.sort();
+        names
+    }
 
     /// The one note in a fresh state's memories directory.
-    fn the_note(st: &ConsoleState) -> String {
-        let mut notes: Vec<PathBuf> = std::fs::read_dir(&st.memories).unwrap().flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "md"))
-            .collect();
-        notes.sort();
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        std::fs::read_to_string(&notes[0]).unwrap()
+    fn the_note_path(st: &ConsoleState) -> PathBuf {
+        let names = memory_files(st);
+        assert_eq!(names.len(), 1, "{names:?}");
+        st.memories.join(&names[0])
     }
+
+    fn the_note(st: &ConsoleState) -> String {
+        std::fs::read_to_string(the_note_path(st)).unwrap()
+    }
+
+    #[test]
+    fn a_title_in_another_script_still_names_the_note() {
+        // The slug kept ASCII letters and digits, so `架构决策` named its
+        // note `20261209-143000-.md` and `部署策略：v2` named it `…-v2.md`.
+        // The Python build keeps the letters of every script and caps the
+        // slug at 48 characters (loci.memories.slugify); same rule here now.
+        for (title, slug) in [("架构决策", "架构决策"), ("部署策略：v2", "部署策略-v2"),
+                              ("Draft #2", "draft-2"), ("it's fine", "it-s-fine"), ("***", "memory")] {
+            let st = state();
+            let (code, _, body) = remember_write(&st, json!({"text": "body", "title": title}));
+            assert_eq!(code, 200, "{title:?}: {}", String::from_utf8_lossy(&body));
+            let names = memory_files(&st);
+            assert!(names[0].ends_with(&format!("-{slug}.md")), "{title:?}: {names:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_title_in_a_wide_script_still_fits_a_file_name() {
+        // 80 characters of CJK are 240 bytes in UTF-8: with the timestamp
+        // and `.md` the name outgrows the 255 bytes a file name may take.
+        let st = state();
+        let (code, _, body) = remember_write(&st, json!({"text": "body", "title": "架".repeat(80)}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(memory_files(&st).len(), 1);
+    }
+
+    // ---- what a new note's frontmatter is made of ----
 
     #[test]
     fn a_title_with_yaml_characters_is_quoted_and_kept_to_one_line() {
