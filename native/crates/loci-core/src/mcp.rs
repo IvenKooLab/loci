@@ -88,7 +88,14 @@ impl McpServer {
                 },
                 "serverInfo": {"name": "loci", "version": env!("CARGO_PKG_VERSION")}
             })),
-            "notifications/initialized" | "initialized" => return None,
+            "notifications/initialized" | "initialized" => {
+                // a notification in the protocol; sent WITH an id it is a
+                // request that is owed an answer, and it used to get none
+                if is_notification {
+                    return None;
+                }
+                Err((-32601, format!("method not found: {method}")))
+            }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tool_definitions()})),
             "tools/call" => self.call_tool(&params),
@@ -659,5 +666,21 @@ mod tests {
             let r = s.handle_line(line).expect("an invalid request is still answered");
             assert_eq!(r["error"]["code"], -32600, "{line}");
         }
+    }
+
+    #[test]
+    fn a_request_with_an_id_is_always_answered() {
+        // `initialized` was dropped as a notification whether or not it
+        // carried an id; a host that sends it as a request waits for nothing.
+        let mut s = server();
+        for method in ["initialized", "notifications/initialized"] {
+            let line = json!({"jsonrpc": "2.0", "id": 7, "method": method}).to_string();
+            let r = s.handle_line(&line).expect("a request with an id is owed a response");
+            assert_eq!(r["id"], 7, "{method}");
+        }
+        // as a notification it is still silent
+        assert!(s
+            .handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .is_none());
     }
 }
