@@ -79,6 +79,18 @@ Two full hardening passes (black-box probing against a live instance, a
 50-thread burst that froze it, a read-through of the v0.9.x feature modules)
 plus a Windows-side audit round — every entry with its own regression test.
 
+### Added
+- **Session-style query history in the console** (the same frontend is shared
+  by the Python console, the native console and the Tauri desktop shell, so
+  all three get it at once). The Queries tab now has a Sessions view inspired
+  by magpie's session browser: the same query log reshaped into a segmented
+  source list with counts, a debounced search across question *and* result
+  location, groups by the directory the answer came from, per-group paging,
+  one-row-at-a-time details, and hover-revealed "run again" / copy actions.
+  Select mode exports the picked queries as JSONL — directly reusable as an
+  eval set. The original seven-column table is kept as a switchable view, so
+  nothing familiar disappeared.
+
 ### Fixed
 - **The feedback loop never worked**: `loci ask` never wrote the
   `.last_ask.json` that `loci feedback` reads — `good|bad` always answered
@@ -180,6 +192,7 @@ plus a Windows-side audit round — every entry with its own regression test.
   and an empty body dying on `splitlines()[0]` — the name is now claimed
   with `O_CREAT|O_EXCL`, the staging name is per-writer, and blank bodies
   write as "memory" notes
+
 ## v0.10.0 — 2026-11-18
 
 A hardening release around the v0.9.0 console/graph foundation: one
@@ -197,66 +210,6 @@ retrieval regression gate.
   with an mtime cache; the tools strip returns to the board page
 - `llms.txt` for AI assistants, lifecycle governance docs, share landing
   page refresh
-
-### Fixed
-- **Chunker ate fenced examples and citations** — restored by
-  **@curforever** in [#26](https://github.com/IvenKooLab/loci/pull/26)
-  (first-time contributor — thank you!), with the CommonMark fence rules
-  then ported to the native Rust chunker
-- **Windows (10 fixes)**: a second `serve-http` could silently share a live
-  port; cp936 consoles crashed on piped emoji output; HTTP-boundary tests
-  broke on symlink privileges; eval scripts crashed after scoring
-  (WinError 32); tie-order listings were glob-order accidents; hit-card
-  titles went stale on in-place rewrites; Word owner-lock files and
-  Explorer metadata warn-spammed every ingest; rapidocr's tesseract probe
-  killed a reader thread on Chinese Windows; drive-letter case zeroed a
-  live source's chunk count
-- **macOS (5 fixes, mirroring the Windows pass)**: hidden directories
-  (`.trash`!) were indexed — **soft-deleted memories came back to life**;
-  AppleDouble `._*.md` sidecars became garbage chunks; case-insensitive
-  APFS volumes reported 0 chunks for differently-cased (live) source paths
-  — new `loci.fsutil.realcase`; `.MD` uppercase extensions were skipped by
-  harness presets; a TCC privacy block looked exactly like an empty source
-- **Linux**: C-locale containers (docker without `LANG`) crashed on the
-  first CJK/emoji print — the tolerant-output guard exempted ASCII streams;
-  port-occupied hints gained an `ss` alternative
-
-## v0.9.0 — 2026-09-26
-
-### Added
-- **Knowledge graph** (`loci graph build|show`, MCP `brain_graph`): LLM-extracted
-  entity-relation triples from memories and wiki pages, stored in a
-  human-readable `graph.json` — no graph database. Edges cite their source
-  files; wiki generation injects graph relations as extra context. Incremental
-  per file; robust against LLMs wrapping JSON in code fences
-- **OCR** (`[ocr]` extra, rapidocr): images and scanned PDFs recognized and
-  indexed; `doctor` reports availability
-- **HTML loader** (stdlib, zero deps): `.html/.htm` — headings → `#`, `<li>` →
-  `- `, charset detection with gb18030 fallback
-- **org-mode loader** (stdlib, zero deps): `#+TITLE` → h1, `#+FILETAGS` → tags,
-  org links → markdown links
-- **Console UI**: graph view with clickable wikilinks, embedded harness logos,
-  aligned page layouts
-
-### Fixed
-- Graph unique note paths, skip isolated force pairs
-- Obsidian vault hardening — ingest no longer prunes offline vaults
-- Console page layout alignment, graph node separation
-
-
-## Unreleased
-
-### Added
-- **Session-style query history in the console** (the same frontend is shared
-  by the Python console, the native console and the Tauri desktop shell, so
-  all three get it at once). The Queries tab now has a Sessions view inspired
-  by magpie's session browser: the same query log reshaped into a segmented
-  source list with counts, a debounced search across question *and* result
-  location, groups by the directory the answer came from, per-group paging,
-  one-row-at-a-time details, and hover-revealed "run again" / copy actions.
-  Select mode exports the picked queries as JSONL — directly reusable as an
-  eval set. The original seven-column table is kept as a switchable view, so
-  nothing familiar disappeared.
 - **`loci governance`** (MCP `brain_governance`): a read-only lifecycle scan of
   the configured sources. Reports notes whose frontmatter marks them
   superseded but which are still indexed, two active notes sharing one title
@@ -293,7 +246,29 @@ retrieval regression gate.
   chain oldest-first and names the current one. `loci ask` tags excerpts from
   superseded notes in the model context, so stale policy is not quoted as
   current.
+
 ### Fixed
+- **Chunker ate fenced examples and citations** — restored by
+  **@curforever** in [#26](https://github.com/IvenKooLab/loci/pull/26)
+  (first-time contributor — thank you!), with the CommonMark fence rules
+  then ported to the native Rust chunker
+- **Windows (10 fixes)**: a second `serve-http` could silently share a live
+  port; cp936 consoles crashed on piped emoji output; HTTP-boundary tests
+  broke on symlink privileges; eval scripts crashed after scoring
+  (WinError 32); tie-order listings were glob-order accidents; hit-card
+  titles went stale on in-place rewrites; Word owner-lock files and
+  Explorer metadata warn-spammed every ingest; rapidocr's tesseract probe
+  killed a reader thread on Chinese Windows; drive-letter case zeroed a
+  live source's chunk count
+- **macOS (5 fixes, mirroring the Windows pass)**: hidden directories
+  (`.trash`!) were indexed — **soft-deleted memories came back to life**;
+  AppleDouble `._*.md` sidecars became garbage chunks; case-insensitive
+  APFS volumes reported 0 chunks for differently-cased (live) source paths
+  — new `loci.fsutil.realcase`; `.MD` uppercase extensions were skipped by
+  harness presets; a TCC privacy block looked exactly like an empty source
+- **Linux**: C-locale containers (docker without `LANG`) crashed on the
+  first CJK/emoji print — the tolerant-output guard exempted ASCII streams;
+  port-occupied hints gained an `ss` alternative
 - README tool table drifted from the registry: it still listed 10 MCP tools
   after state + memory-health shipped (15 now), so the docs a share sends
   people to undercounted the product. `tests/test_readme_tools.py` pins the
@@ -321,6 +296,56 @@ retrieval regression gate.
   MRR are compared against a committed baseline on every CI run. Hash vectors
   are not product quality — they are *stable*, which is what makes a
   regression visible.
+
+## v0.9.0 — 2026-10-30
+
+### Added
+- **Knowledge graph** (`loci graph build|show`, MCP `brain_graph`): LLM-extracted
+  entity-relation triples from memories and wiki pages, stored in a
+  human-readable `graph.json` — no graph database. Edges cite their source
+  files; wiki generation injects graph relations as extra context. Incremental
+  per file; robust against LLMs wrapping JSON in code fences
+- **OCR** (`[ocr]` extra, rapidocr): images and scanned PDFs recognized and
+  indexed; `doctor` reports availability
+- **HTML loader** (stdlib, zero deps): `.html/.htm` — headings → `#`, `<li>` →
+  `- `, charset detection with gb18030 fallback
+- **org-mode loader** (stdlib, zero deps): `#+TITLE` → h1, `#+FILETAGS` → tags,
+  org links → markdown links
+- **Console UI**: graph view with clickable wikilinks, embedded harness logos,
+  aligned page layouts
+- The version is now readable where people look for it: `loci --version`,
+  a closing line in `loci doctor` (`loci 0.8.1 · python 3.12 · darwin`), the
+  `serve-http` startup line, and a `v0.8.1` badge in the console header.
+  `pyproject.toml` stays the only place the number is declared — the runtime
+  reads installed metadata and falls back to that declaration for a source
+  checkout, so the MCP handshake, the console and PyPI can no longer disagree
+  after a release bump.
+- Console evidence pane: clicking a search result opens the passage it came
+  from, with the `file > section` breadcrumb, its tags, the similarity score
+  and a copy-citation button (Esc closes it). `/search` now also returns
+  `hits` alongside the unchanged `result` string, so the pane needs no extra
+  retrieval; text-only clients and older console builds are unaffected.
+- `loci demo`: a zero-configuration tour over six bundled fictional notes. It
+  copies the corpus to `./loci-demo-notes`, chunks it with the real splitter
+  and answers three example queries with BM25 only — no `config.toml`, no API
+  key, no network. The point is a first run that works before a key is handed
+  over; configuring `[embed]` later turns the same corpus hybrid. Ships as
+  package data, so `pip install loci-rag && loci demo` is the whole setup.
+  `--dir`, `--reset`, `--no-input` and `-k` cover scripting and CI.
+- Pluggable BM25 tokenizers (`[bm25] tokenizer`), as opt-in names only. The
+  lexical half of hybrid search is no longer hard-wired to CJK single
+  characters, but **`default` is unchanged**: with no `[bm25]` section your
+  rankings are identical to earlier releases. New names: `hyphen_join` (also
+  indexes `wifi` for `Wi-Fi`), `cjk_bigram` (overlapping bigrams, so `检索`
+  matches inside `全文检索` while `定期检查索引` stops producing a false hit;
+  no dependency), and `jieba` (word segmentation, optional extra). `loci bench
+  --tokenizer` runs an A/B on the same cases file. Registry from
+  @hulinming's #2.
+
+### Fixed
+- Graph unique note paths, skip isolated force pairs
+- Obsidian vault hardening — ingest no longer prunes offline vaults
+- Console page layout alignment, graph node separation
 - **Graph tab in the console**: the `[[wikilink]]` map, force-laid-out on a
   canvas — drag nodes, click for in/out links, one click to search a note.
   Targets resolve by file stem, Obsidian-style; a link to a note that does not
@@ -342,7 +367,6 @@ retrieval regression gate.
   working directory — the old behaviour meant `loci serve-http` started from
   anywhere else silently fell back to emoji.
 
-### Fixed
 - The native console had no `/icons/` route at all, so every `<img>` the
   Overview tab rendered was a broken image. It now serves them with the right
   MIME type, a five-minute cache header, and the same basename-only,
@@ -363,7 +387,6 @@ retrieval regression gate.
   the Python one did not, so a directory read order change made a digest look
   stale for reasons a user could not see.
 
-### Fixed
 - The native glob matcher mishandled `*.md` (it treated the empty prefix and
   suffix as "match nothing"), which made every flat preset — Codex, Claude —
   return no files.
@@ -402,7 +425,6 @@ retrieval regression gate.
 - The same tab lists every `[[sources]]` directory with its chunk count, so
   "which folder is this answer coming from" is answerable without the CLI.
 
-### Fixed
 - `[[harness]]` roots are scanned independently. A harness with several roots
   (Claude: `~/.claude/memories` plus a single `CLAUDE.md`) used to fall back to
   a *recursive* scan of its first root as soon as the harness as a whole found
@@ -427,36 +449,6 @@ retrieval regression gate.
   second process writing the same directory is caught by the digest.
   Repeats drop to 7 ms at 5k chunks and 14 ms at 10k; ranking is unchanged,
   which is what the new tests assert.
-
-### Added
-- The version is now readable where people look for it: `loci --version`,
-  a closing line in `loci doctor` (`loci 0.8.1 · python 3.12 · darwin`), the
-  `serve-http` startup line, and a `v0.8.1` badge in the console header.
-  `pyproject.toml` stays the only place the number is declared — the runtime
-  reads installed metadata and falls back to that declaration for a source
-  checkout, so the MCP handshake, the console and PyPI can no longer disagree
-  after a release bump.
-- Console evidence pane: clicking a search result opens the passage it came
-  from, with the `file > section` breadcrumb, its tags, the similarity score
-  and a copy-citation button (Esc closes it). `/search` now also returns
-  `hits` alongside the unchanged `result` string, so the pane needs no extra
-  retrieval; text-only clients and older console builds are unaffected.
-- `loci demo`: a zero-configuration tour over six bundled fictional notes. It
-  copies the corpus to `./loci-demo-notes`, chunks it with the real splitter
-  and answers three example queries with BM25 only — no `config.toml`, no API
-  key, no network. The point is a first run that works before a key is handed
-  over; configuring `[embed]` later turns the same corpus hybrid. Ships as
-  package data, so `pip install loci-rag && loci demo` is the whole setup.
-  `--dir`, `--reset`, `--no-input` and `-k` cover scripting and CI.
-- Pluggable BM25 tokenizers (`[bm25] tokenizer`), as opt-in names only. The
-  lexical half of hybrid search is no longer hard-wired to CJK single
-  characters, but **`default` is unchanged**: with no `[bm25]` section your
-  rankings are identical to earlier releases. New names: `hyphen_join` (also
-  indexes `wifi` for `Wi-Fi`), `cjk_bigram` (overlapping bigrams, so `检索`
-  matches inside `全文检索` while `定期检查索引` stops producing a false hit;
-  no dependency), and `jieba` (word segmentation, optional extra). `loci bench
-  --tokenizer` runs an A/B on the same cases file. Registry from
-  @hulinming's #2.
 
 ## v0.8.1 — 2026-10-19
 
