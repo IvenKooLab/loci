@@ -921,25 +921,37 @@ fn note_base_name(title: &str) -> String {
     format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{sec:02}-{}", slugify(title))
 }
 
-/// Make a new note under `dir` and write it. The name is claimed before
-/// anything is written (create-new), so two writers in the same second with
-/// the same title get two notes. It used to be picked by looking whether
-/// the file was there yet: 16 writers that looked at the same moment all
-/// took the same name and left 2 notes. The text goes in through a staging
-/// file, and a write that fails is reported — not left as an empty note.
+/// Make a new note under `dir` and write it: `YYYYMMDD-HHMMSS-slug.md`, the
+/// next free number appended while that name is taken. See `create_file`.
 fn create_note(dir: &Path, base: &str, text: &str) -> std::io::Result<PathBuf> {
-    let (mut path, mut n) = (dir.join(format!("{base}.md")), 2);
+    create_file(dir, &format!("{base}.md"), text.as_bytes())
+}
+
+/// Make a new file called `name` under `dir` and fill it. The name is
+/// claimed before anything is written (create-new) — while it is taken,
+/// `-2`, `-3`… are tried — so two writers after the same name get two files.
+/// It used to be picked by looking whether the file was there yet, and
+/// writers that looked at the same moment all took it: 16 remembers left 2
+/// notes, and 12 uploads of one name left 2 — one of them meeting a file
+/// mid-write, calling it empty and removing it. The content goes in through
+/// a staging file, and a write that fails is reported, not left as an empty
+/// file.
+fn create_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let named = Path::new(name);
+    let stem = named.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let ext = named.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
+    let (mut path, mut n) = (dir.join(format!("{stem}{ext}")), 2);
     loop {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(_) => break,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                path = dir.join(format!("{base}-{n}.md"));
+                path = dir.join(format!("{stem}-{n}{ext}"));
                 n += 1;
             }
             Err(e) => return Err(e),
         }
     }
-    if let Err(e) = write_atomic(&path, text) {
+    if let Err(e) = write_bytes_atomic(&path, bytes) {
         let _ = std::fs::remove_file(&path);    // the claim, still empty
         return Err(e);
     }
@@ -1175,13 +1187,17 @@ fn frontmatter_block(text: &str) -> Option<&str> {
 /// Write through a sibling staging file and rename over the target: an edit
 /// that dies half-way leaves the note as it was, not truncated.
 fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    write_bytes_atomic(path, text.as_bytes())
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let tmp = path.with_extension(format!(
         "{}.tmp-{}-{nanos}",
         path.extension().and_then(|e| e.to_str()).unwrap_or("md"),
         std::process::id()
     ));
-    std::fs::write(&tmp, text)?;
+    std::fs::write(&tmp, bytes)?;
     let done = std::fs::rename(&tmp, path);
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -1317,17 +1333,10 @@ fn upload(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     }
 
     std::fs::create_dir_all(&state.uploads).ok();
-    let mut dest = state.uploads.join(&name);
-    let mut n = 2;
-    while dest.exists() {
-        dest = state.uploads.join(format!("{}-{n}{}",
-            Path::new(&name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
-            suffix));
-        n += 1;
-    }
-    if std::fs::write(&dest, &blob).is_err() {
-        return (500, "application/json".into(), json!({"error": "cannot write file"}).to_string().into_bytes());
-    }
+    let dest = match create_file(&state.uploads, &name, &blob) {
+        Ok(dest) => dest,
+        Err(_) => return (500, "application/json".into(), json!({"error": "cannot write file"}).to_string().into_bytes()),
+    };
 
     match index_one(state, &dest) {
         Ok(chunks) => {
@@ -1564,6 +1573,36 @@ mod tests {
         let (code, _, body) = upload(&st, json!({"name": "big.md", "data": data}));
         assert_eq!(code, 413, "{}", String::from_utf8_lossy(&body[..body.len().min(300)]));
         assert!(!st.uploads.join("big.md").exists());
+    }
+
+    #[test]
+    fn uploads_of_the_same_name_at_once_keep_every_file() {
+        // The name was picked by looking whether the file was there yet, as a
+        // note's used to be: two uploads of the same name that looked at the
+        // same moment both took it, and one overwrote the other.
+        let st = Arc::new(state());
+        let barrier = Arc::new(std::sync::Barrier::new(12));
+        let handles: Vec<_> = (0..12)
+            .map(|i| {
+                let st = Arc::clone(&st);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let data = base64::engine::general_purpose::STANDARD
+                        .encode(format!("upload number {i}"));
+                    let (code, _, body) = upload(&st, json!({"name": "same.md", "data": data}));
+                    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let stored: Vec<String> = std::fs::read_dir(&st.uploads).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.ends_with(".md"))
+            .collect();
+        assert_eq!(stored.len(), 12, "{stored:?}");
     }
 
     #[test]
