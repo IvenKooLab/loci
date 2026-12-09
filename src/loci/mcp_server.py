@@ -808,9 +808,14 @@ class Brain:
             k = int(k) if k is not None else None
         except (TypeError, ValueError):
             k = None
+        if k is not None and k < 1:
+            # `k or 12` read an explicit 0 as "no k" and distilled the default
+            # anyway; a negative one came back as an empty-index message
+            return (f"k must be 1 or more — it is how many source excerpts to "
+                    f"distill into the page (got {k})")
         from loci.wiki import generate_wiki_page
         try:
-            r = generate_wiki_page(self._cfg, topic, k=k or 12)
+            r = generate_wiki_page(self._cfg, topic, k=k if k is not None else 12)
         except LookupError as e:
             return str(e)
         return (f"wiki page written: {r['path']}\n"

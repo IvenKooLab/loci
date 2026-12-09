@@ -352,10 +352,13 @@ def cmd_wiki(cfg, topic: str, k: int | None = None) -> None:
     if not str(topic or "").strip():
         sys.exit("loci: wiki needs a topic — `loci wiki <topic>`\n"
                  "       (not sure where to start? `loci wiki --suggest` lists candidates)")
+    if k is not None and k < 1:
+        # `k or 12` read an explicit 0 as "no k" and distilled the default
+        sys.exit("loci: -k is how many source excerpts to distill — 1 or more")
     from loci.wiki import generate_wiki_page
     embedder, store = build(cfg)
     try:
-        r = generate_wiki_page(cfg, topic, k=k or 12)
+        r = generate_wiki_page(cfg, topic, k=k if k is not None else 12)
     except LookupError as e:
         print(str(e))
         return
