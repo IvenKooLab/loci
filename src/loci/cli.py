@@ -292,6 +292,14 @@ def cmd_remember(cfg, text: str, title: str | None = None,
     try:
         n = index_memory_file(cfg, path)
         print(f"remembered: {path} ({n} chunks, searchable now)")
+    except SystemExit as e:
+        # embedding model changed: the note is safe on disk. SystemExit is not
+        # an Exception, so it used to leave here unchecked — nothing said the
+        # note had been written, and its guidance names a flag this command
+        # does not have
+        print(f"stored: {path}")
+        print(f"not indexed ({e}) — run `loci ingest --force` to rebuild the "
+              "index; this note is indexed along with it")
     except Exception as e:
         print(f"stored: {path}")
         print(f"not indexed yet ({type(e).__name__}: {e}) — run `loci ingest` later")

@@ -8,11 +8,13 @@ array") with a stack. Both are usage questions; usage gets one line.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import pytest
 
-from conftest import make_cfg
+from conftest import FakeEmbedder, make_cfg
 from loci import cli, state
+from loci.store import Store
 
 
 class WikiCfg:
@@ -75,3 +77,27 @@ def test_wiki_suggest_needs_no_keys(tmp_path, monkeypatch):
     _unconfigured(tmp_path, monkeypatch, ["wiki", "--suggest"])
     cli.main()                                 # no SystemExit at all
     assert (tmp_path / "home" / "chroma_db").is_dir()
+
+
+def test_remember_says_the_note_was_stored_when_the_index_refuses_it(
+        tmp_path, monkeypatch, capsys):
+    """The embedding model changed after the index was built. The MCP tool
+    answers "stored: <path> / not indexed: …"; the CLI let the SystemExit
+    out — the note was on disk and nothing said so — and the guidance it
+    showed ("Re-run with --force") names a flag `loci remember` does not
+    have."""
+    cfg = make_cfg(tmp_path, [])
+    cfg.memories["path"] = str(tmp_path / "memories")
+    store = Store(cfg.store["path"])           # an index built with another model
+    store.collection.add(ids=["a"], documents=["x"], embeddings=[[0.1] * 4],
+                         metadatas=[{"source": "f"}])
+    store._stamp({"embed_model": "model-A", "embed_dim": 4})
+    monkeypatch.setattr(cli, "build", lambda c: (FakeEmbedder(dim=4), store))
+
+    cli.cmd_remember(cfg, "the rotation happens on Mondays", title="rotation")
+
+    out = capsys.readouterr().out
+    assert out.startswith("stored: "), out
+    note = Path(out.splitlines()[0][len("stored: "):])
+    assert "Mondays" in note.read_text(encoding="utf-8")    # it really was written
+    assert "not indexed" in out and "loci ingest --force" in out
