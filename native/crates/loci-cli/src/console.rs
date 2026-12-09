@@ -821,6 +821,16 @@ fn safe_memory(state: &ConsoleState, name: &str) -> Option<PathBuf> {
     canonic.starts_with(state.memories.canonicalize().ok()?).then_some(canonic)
 }
 
+/// A frontmatter title as the listing shows it: one matching pair of quotes
+/// off, and a double-quoted one unescaped (`\"` is `"`). Plain when plain.
+fn shown_title(raw: &str) -> String {
+    let raw = raw.trim();
+    match serde_json::from_str::<String>(raw) {
+        Ok(title) => title,
+        Err(_) => loci_core::loader::unquote(raw).to_string(),
+    }
+}
+
 fn list_memories(state: &ConsoleState) -> Vec<Value> {
     let mut rows = Vec::new();
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&state.memories)
@@ -839,7 +849,7 @@ fn list_memories(state: &ConsoleState) -> Vec<Value> {
             let title = if head.starts_with("---") {
                 head.lines()
                     .find(|l| l.starts_with("title:"))
-                    .map(|l| l.trim_start_matches("title:").trim().trim_matches('"').to_string())
+                    .map(|l| shown_title(l.strip_prefix("title:").unwrap_or("")))
                     .unwrap_or_default()
             } else {
                 String::new()
@@ -1579,6 +1589,24 @@ mod tests {
         let (code, _, _) = memory_write(&st, json!({"text": "body", "title": "x".repeat(100)}));
         assert_eq!(code, 200);
         assert!(the_note(&st).contains(&format!("\ntitle: {}\n", "x".repeat(80))), "{}", the_note(&st));
+    }
+
+    #[test]
+    fn a_quoted_title_is_listed_without_its_quotes() {
+        // The title is quoted in the file now, so the listing takes one
+        // matching pair off. It stripped double quotes only: a single-quoted
+        // title was listed as `'Say "hi"'`, and one ending in an escaped
+        // quote lost that quote.
+        for (given, shown) in [("Draft #2", "Draft #2"), ("Say \"hi\"", "Say \"hi\""),
+                               ("it's fine", "it's fine"), ("both ' and \"", "both ' and \""),
+                               ("plain", "plain")] {
+            let st = state();
+            let (code, _, _) = remember_write(&st, json!({"text": "body", "title": given}));
+            assert_eq!(code, 200, "{given:?}");
+            let rows = list_memories(&st);
+            assert_eq!(rows.len(), 1, "{given:?}");
+            assert_eq!(rows[0]["title"], json!(shown), "{given:?} in {}", the_note(&st));
+        }
     }
 
     // ---- cross-site requests, through `handle` on a real socket ----
