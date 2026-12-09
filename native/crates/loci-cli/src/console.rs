@@ -1310,6 +1310,11 @@ fn upload(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     if blob.is_empty() {
         return (400, "application/json".into(), json!({"error": "empty file"}).to_string().into_bytes());
     }
+    // the limit `/sources` advertises; until now only the request body's
+    // own cap stood in for it, and that is a third larger than the file
+    if blob.len() > UPLOAD_MAX_BYTES {
+        return (413, "application/json".into(), json!({"error": "file too large"}).to_string().into_bytes());
+    }
 
     std::fs::create_dir_all(&state.uploads).ok();
     let mut dest = state.uploads.join(&name);
@@ -1546,6 +1551,19 @@ mod tests {
         assert_eq!(v["file"], json!("up-test.md"));
         assert!(st.uploads.join("up-test.md").is_file());
         assert_eq!(v["bytes"], 12);
+    }
+
+    #[test]
+    fn an_upload_over_the_limit_is_too_large() {
+        // `/sources` promises `max_bytes` = 16 MiB and nothing checked it:
+        // a file went in as long as its base64 fitted the request body
+        // (24 MiB of JSON is 18 MiB of file).
+        let st = state();
+        let data = base64::engine::general_purpose::STANDARD
+            .encode(vec![b'a'; UPLOAD_MAX_BYTES + 1]);
+        let (code, _, body) = upload(&st, json!({"name": "big.md", "data": data}));
+        assert_eq!(code, 413, "{}", String::from_utf8_lossy(&body[..body.len().min(300)]));
+        assert!(!st.uploads.join("big.md").exists());
     }
 
     #[test]
