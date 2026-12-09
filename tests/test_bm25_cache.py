@@ -61,3 +61,62 @@ def test_stores_with_the_same_path_share_the_counter():
     before = cache.get(PATH, IDS, DOCS, "default")
     bm25_cache.bump(PATH + "/")                      # trailing slash, same dir
     assert cache.get(PATH, IDS, DOCS, "default") is not before
+
+
+def test_two_threads_that_miss_at_once_each_get_the_index_built_for_their_key():
+    # The index and its key were stored in two steps. A thread asking for one
+    # corpus could store its index, lose the processor before storing the
+    # key, and let another thread store a different index with its own key:
+    # it then stored its key over that one and returned the other index —
+    # built for texts it never asked for — and kept serving it for its key.
+    # Nothing reaches this today (the server serializes retriever calls), so
+    # it is pinned here rather than left for the first caller that does not.
+    import sys
+    import threading
+
+    built = [False]              # the first thread's index is constructed
+    first_stored = threading.Event()   # …and handed to the cache
+    other_stored = threading.Event()
+
+    class Index:
+        def __init__(self, corpus, tokenizer):
+            self.corpus = dict(corpus)
+            if corpus.get("/a.md") == "alpha":
+                built[0] = True
+
+    real_bm25 = bm25_cache.BM25
+    bm25_cache.BM25 = Index
+    try:
+        cache = BM25Cache()
+        got = {}
+
+        def pause_once_stored(frame, event, arg):
+            # the first line the cache runs after it holds the first thread's
+            # index — right before it stores the key that goes with it
+            if (event == "line" and frame.f_code is BM25Cache.get.__code__
+                    and built[0] and not first_stored.is_set()):
+                first_stored.set()
+                assert other_stored.wait(timeout=5)
+            return pause_once_stored
+
+        def first():
+            sys.settrace(pause_once_stored)
+            try:
+                got["a"] = cache.get(PATH, ["/a.md"], ["alpha"], "default")
+            finally:
+                sys.settrace(None)
+
+        thread = threading.Thread(target=first)
+        thread.start()
+        assert first_stored.wait(timeout=5)
+        got["b"] = cache.get(PATH, ["/b.md"], ["beta"], "default")
+        other_stored.set()
+        thread.join()
+
+        assert got["a"].corpus == {"/a.md": "alpha"}
+        assert got["b"].corpus == {"/b.md": "beta"}
+        # …and what the cache keeps under a key is the index built for that key
+        again = cache.get(PATH, ["/a.md"], ["alpha"], "default")
+        assert again.corpus == {"/a.md": "alpha"}
+    finally:
+        bm25_cache.BM25 = real_bm25

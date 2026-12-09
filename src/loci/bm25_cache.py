@@ -52,8 +52,10 @@ class BM25Cache:
     """Holds the last BM25 built for one store + one tokenizer."""
 
     def __init__(self):
-        self._bm25: BM25 | None = None
-        self._key: tuple | None = None
+        # the key and the index it belongs to, held in one value: stored
+        # separately, a thread could keep the other one's index under its own
+        # key and return it — an index of texts it never asked for
+        self._held: tuple[tuple, BM25] | None = None
 
     @staticmethod
     def fingerprint(ids: list[str]) -> tuple:
@@ -67,13 +69,12 @@ class BM25Cache:
             tokenizer: str) -> BM25:
         key = (store_key(store_path), version(store_path),
                self.fingerprint(ids), tokenizer)
-        if self._bm25 is not None and self._key == key:
-            return self._bm25
-        self._bm25 = BM25(dict(zip(ids, docs)),
-                          tokenizer=get_tokenizer(tokenizer))
-        self._key = key
-        return self._bm25
+        held = self._held
+        if held is not None and held[0] == key:
+            return held[1]
+        built = BM25(dict(zip(ids, docs)), tokenizer=get_tokenizer(tokenizer))
+        self._held = (key, built)
+        return built
 
     def clear(self) -> None:
-        self._bm25 = None
-        self._key = None
+        self._held = None
