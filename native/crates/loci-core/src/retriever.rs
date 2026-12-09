@@ -191,6 +191,9 @@ impl<'a> Retriever<'a> {
             }
             ranked_lists.push(top);
         } else {
+            // the index's vectors are one model's: a query vector from another
+            // is a point in another space, and the ranking it produces is noise
+            self.store.require_embed(self.embedder.model())?;
             let query_vec = self.embedder.embed(&[query.to_string()])?;
             let query_vec = query_vec
                 .into_iter()
@@ -416,6 +419,37 @@ mod tests {
         let cfg = RetrievalConfig { hybrid: false, ..Default::default() };
         let mut r = Retriever::new(&store, &emb, cfg);
         assert!(!r.search("SHT45", &Filters::default(), None).unwrap().is_empty());
+    }
+
+    /// The hash embedder under another name: a second embedding model.
+    struct OtherModel(HashEmbedder);
+
+    impl Embedder for OtherModel {
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            self.0.embed(texts)
+        }
+        fn model(&self) -> &str {
+            "another-model"
+        }
+    }
+
+    #[test]
+    fn a_query_is_not_embedded_with_another_model_than_the_index() {
+        // The index's vectors are one model's; a query vector from another
+        // model is a point in another space. The comparison is meaningless
+        // and says nothing — every search after a model change in config
+        // ranked by noise. The Python build refuses at the store
+        // ("embedding model changed … Re-run with --force").
+        let (store, emb) = seeded();
+        store.set_meta("embed_model", emb.model()).unwrap();   // as an ingest records it
+        let other = OtherModel(HashEmbedder::default());
+        let mut r = Retriever::new(&store, &other, RetrievalConfig::default());
+        let error = r.search("humidity", &Filters::default(), None).unwrap_err();
+        assert!(format!("{error:#}").contains("embedding model changed"), "{error:#}");
+
+        // keyword-only ranks by BM25 and embeds nothing: nothing to refuse
+        let mut r = Retriever::new(&store, &other, RetrievalConfig { lexical_only: true, ..Default::default() });
+        assert!(!r.search("humidity", &Filters::default(), None).unwrap().is_empty());
     }
 
     #[test]

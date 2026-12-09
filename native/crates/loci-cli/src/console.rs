@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use loci_core::chunker::{self, ChunkParams};
 use loci_core::config::Config;
 use loci_core::embed::{EmbedConfig, Embedder, HashEmbedder, HttpEmbedder};
-use loci_core::indexer::ingest;
+use loci_core::indexer::{ingest, IngestReport};
 use loci_core::loader::{self, load_one};
 use loci_core::retriever::{Filters, RetrievalConfig, Retriever};
 use loci_core::store::Store;
@@ -176,8 +176,7 @@ pub fn serve_bound(root: PathBuf, listener: TcpListener, mut cfg: Config,
         });
     }
 
-    let report = ingest(&ingest_config(&cfg, &memories, &uploads), &mut Store::open(&db)?,
-                        embedder.as_ref(), false)?;
+    let report = startup_ingest(&ingest_config(&cfg, &memories, &uploads), &db, embedder.as_ref())?;
     let chunks_total = store.count()?;
 
     let url = format!("http://127.0.0.1:{port}/ui");
@@ -818,6 +817,18 @@ fn route(state: &ConsoleState, method: &str, path: &str, query: &str,
 /// with a config that lists sources of its own every note made here left the
 /// index on the next ingest — the button, or the next start-up — after
 /// having been "searchable now".
+/// The ingest a console start-up runs.
+///
+/// Its index follows the embedder the console opens with — `--offline` one
+/// day, a key the next. A CLI user who changed the model is told to rebuild
+/// the index; here there is nobody to tell and the corpus is small, so it is
+/// rebuilt rather than mixed or refused.
+fn startup_ingest(cfg: &Config, db: &Path, embedder: &dyn Embedder) -> Result<IngestReport> {
+    let mut store = Store::open(db)?;
+    let rebuild = store.built_with()?.is_some_and(|model| model != embedder.model());
+    ingest(cfg, &mut store, embedder, rebuild)
+}
+
 fn ingest_config(cfg: &Config, memories: &Path, uploads: &Path) -> Config {
     let mut cfg = cfg.clone();
     for dir in [memories, uploads] {
@@ -1025,6 +1036,10 @@ fn index_one(state: &ConsoleState, path: &Path) -> Result<usize> {
     }
     let embedder = state.embedder();
     let store = Store::open(&state.db).context("open the index")?;
+    // a note is not embedded with another model than the index it goes into
+    let was_empty = store.count()? == 0;
+    let unstamped = store.meta("embed_model")?.is_none();
+    store.require_embed(embedder.model())?;
     let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
     let chashes: Vec<String> = texts.iter().map(|t| loader::chunk_hash(t)).collect();
     let reuse = store.reuse_map(&doc.path.to_string_lossy()).context("look up the vectors to reuse")?;
@@ -1057,9 +1072,18 @@ fn index_one(state: &ConsoleState, path: &Path) -> Result<usize> {
         mtime: doc.mtime,
         tags: &doc.tags,
         chunks: &pairs,
-        chashes: &chashes,        vectors: &final_vectors,
+        chashes: &chashes,
+        vectors: &final_vectors,
         links: &links,
     }).context("write the chunks")?;
+    // the first vectors into this index, or none on record before: it is
+    // this model's now
+    if was_empty || unstamped {
+        store.set_meta("embed_model", embedder.model())?;
+        if let Some(first) = final_vectors.first() {
+            store.set_meta("embed_dim", &first.len().to_string())?;
+        }
+    }
     Ok(chunks.len())
 }
 
@@ -1928,6 +1952,59 @@ mod tests {
                     "{word} lost after ingest: {hits:?}");
         }
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_console_index_follows_the_embedder_it_opens_with() {
+        // `--offline` yesterday, a key today, `--offline` again tomorrow.
+        // A CLI user who changed the model is told to rebuild; a console
+        // start-up has nobody to tell, so it rebuilt nothing and mixed —
+        // then indexed every note made in it with the other model too.
+        struct OtherModel(loci_core::embed::HashEmbedder);
+        impl Embedder for OtherModel {
+            fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+                self.0.embed(texts)
+            }
+            fn model(&self) -> &str {
+                "another-model"
+            }
+        }
+        let mut st = state();
+        st.cfg.sources = vec![loci_core::config::SourceConfig {
+            path: st.root.to_string_lossy().to_string(), chunk_size: None, chunk_overlap: None }];
+        std::fs::write(st.root.join("doc.md"), "a document about wifi").unwrap();
+        let offline = loci_core::embed::HashEmbedder::default();
+        let other = OtherModel(loci_core::embed::HashEmbedder::default());
+        let cfg = ingest_config(&st.cfg, &st.memories, &st.uploads);
+
+        for (embedder, model) in [(&offline as &dyn Embedder, "hash-64"),
+                                  (&other as &dyn Embedder, "another-model"),
+                                  (&offline as &dyn Embedder, "hash-64")] {
+            let report = startup_ingest(&cfg, &st.db, embedder).unwrap();
+            assert_eq!(report.added, 1);
+            let store = Store::open(&st.db).unwrap();
+            assert_eq!(store.meta("embed_model").unwrap().as_deref(), Some(model));
+            assert_eq!(store.count().unwrap(), 1, "rebuilt, not added to");
+        }
+    }
+
+    #[test]
+    fn a_note_is_not_indexed_with_another_model_than_the_index() {
+        // The console's index was made offline. With an embedding model
+        // configured, a note made after that was embedded by the endpoint and
+        // written into it — one more vector space in the same index.
+        let mut st = state();
+        let (code, _, _) = remember_write(&st, json!({"text": "a first note about wifi", "title": "first"}));
+        assert_eq!(code, 200);
+        st.offline = false;
+        st.cfg.embed.api_key = "not-a-real-key".into();
+        st.cfg.embed.base_url = "http://127.0.0.1:9/v1".into();
+        st.cfg.embed.model = "text-embedding-3-small".into();
+
+        let (code, _, body) = remember_write(&st, json!({"text": "a second note about wifi", "title": "second"}));
+        assert_eq!(code, 500, "{}", String::from_utf8_lossy(&body));
+        assert!(String::from_utf8_lossy(&body).contains("embedding model changed"),
+                "said before any request is made: {}", String::from_utf8_lossy(&body));
     }
 
     // ---- what a new note's frontmatter is made of ----

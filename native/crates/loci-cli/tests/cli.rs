@@ -53,3 +53,32 @@ fn doctor_offline_does_not_call_the_embedding_endpoint_reachable() {
     assert!(!text.contains("embed endpoint reachable"), "{text}");
     assert!(!ok, "{text}");
 }
+
+#[test]
+fn search_does_not_embed_with_another_model_than_the_index() {
+    // An index built --offline is the hash embedder's. Searched with a model
+    // from config, the query vector came from another space and the ranking
+    // was noise that looked like a ranking. The Python build refuses:
+    // "embedding model changed … Re-run with --force to rebuild".
+    let dir = scratch("model");
+    std::fs::write(dir.join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n\n\
+         [embed]\nbase_url = \"http://127.0.0.1:9/v1\"\napi_key = \"not-a-real-key\"\n\
+         model = \"text-embedding-3-small\"\n",
+        dir.to_string_lossy()
+    )).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+
+    // said before any request — the endpoint here is not even there
+    let (ok, text) = loci(&dir, &["search", "humidity"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("embedding model changed"), "{text}");
+    assert!(text.contains("--force"), "{text}");
+
+    // --offline ranks by keywords and embeds nothing
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("a.md"), "{text}");
+}
