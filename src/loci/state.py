@@ -48,7 +48,9 @@ def _segment(text) -> str:
     if len(kept) > _MAX_SEGMENT:
         kept = (kept[:_MAX_SEGMENT - _HASH_LEN - 1] + "-"
                 + hashlib.sha1(kept.encode("utf-8")).hexdigest()[:_HASH_LEN])
-    return kept or "unnamed"
+    # a segment that is a Windows device name (con, aux, nul, …) cannot be
+    # created there — `mkdir con` fails — so it is spelled to be creatable
+    return fsutil.device_safe(kept or "unnamed")
 
 
 def state_dir(cfg) -> Path:

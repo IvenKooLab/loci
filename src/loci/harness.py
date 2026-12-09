@@ -294,8 +294,11 @@ def fingerprint(files: list[Path]) -> str:
 
 
 def summary_path(cfg, h: Harness) -> Path:
+    from loci import fsutil
     from loci.memories import slugify
-    return Path(cfg.memories["path"]).expanduser() / "harness" / f"{slugify(h.name)}.md"
+    # device_safe: a harness named `con` or `aux` still gets a file on Windows
+    return Path(cfg.memories["path"]).expanduser() / "harness" / \
+        f"{fsutil.device_safe(slugify(h.name))}.md"
 
 
 def _stored_fingerprint(cfg, h: Harness) -> str | None:

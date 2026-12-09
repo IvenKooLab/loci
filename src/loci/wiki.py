@@ -115,15 +115,17 @@ def write_wiki_page(cfg, topic: str, body: str, hits: list[dict]) -> Path:
     """Compose frontmatter + LLM body + source list; atomic write."""
     topic = str(topic)                 # callers pass JSON; a non-string title is stored, not refused
     slug = slugify(topic)
+    from loci import fsutil
     wiki_dir = Path(cfg.wiki["path"]).expanduser()
     wiki_dir.mkdir(parents=True, exist_ok=True)
-    page = wiki_dir / f"{slug}.md"
+    # `loci wiki con` must become a file on Windows too: con.md is the
+    # console there. The tag keeps the plain slug.
+    page = wiki_dir / f"{fsutil.device_safe(slug)}.md"
 
     sources = "\n".join(
         f"- {h['source']}" + (f" > {h['section']}" if h.get("section") else "")
         for h in hits)
     from datetime import datetime
-    from loci import fsutil
     from loci.memories import frontmatter_scalar
     # the topic is caller input: bare, a ` #` truncated it and a newline
     # ended the frontmatter early (anything after it became keys)

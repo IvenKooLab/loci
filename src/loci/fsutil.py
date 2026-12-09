@@ -46,6 +46,32 @@ def realcase(path: str) -> str:
     return str(built)
 
 
+# Windows addresses a device by the part of a name BEFORE its first dot:
+# `CON.md` opens the console instead of a file and `mkdir aux` fails outright.
+# The superscript forms are reserved too.
+RESERVED_DEVICE_STEMS = frozenset(
+    {"con", "prn", "aux", "nul", "conin$", "conout$",
+     *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10)),
+     "com¹", "com²", "com³", "lpt¹", "lpt²", "lpt³"})
+
+
+def is_device_stem(name: str) -> bool:
+    """Would Windows address a file called `name` as a device?"""
+    return name.split(".", 1)[0].rstrip(" ").casefold() in RESERVED_DEVICE_STEMS
+
+
+def device_safe(name: str) -> str:
+    """`name` — one bare path segment — made creatable on Windows.
+
+    loci names files after user input: a wiki topic `con` is `con.md`, a state
+    type `aux` an `aux/` directory, and on Windows those are devices whatever
+    the extension. A `+` goes into the stem that names the device. It is a
+    character no slug or key segment contains, so no other key can produce
+    the same name — an exact-key store must never let two keys share a file."""
+    stem, dot, rest = name.partition(".")
+    return f"{stem}+{dot}{rest}" if is_device_stem(stem) else name
+
+
 def atomic_write(target: Path, text: str, *, encoding: str = "utf-8") -> None:
     """Stage through a unique tmp name, then replace in one atomic step.
 

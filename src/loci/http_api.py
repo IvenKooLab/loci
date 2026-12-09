@@ -39,6 +39,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 from loci import __version__
+from loci import fsutil
 from loci.mcp_server import Brain
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -307,11 +308,6 @@ def run_server(cfg, host: str, port: int) -> None:
 
 
 _INVALID_NAME_CHARS = re.compile(r'[<>:"|?*]')
-_RESERVED_DEVICES = frozenset(
-    {"con", "prn", "aux", "nul", "conin$", "conout$",
-     *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10)),
-     # the superscript forms are reserved too
-     "com¹", "com²", "com³", "lpt¹", "lpt²", "lpt³"})
 
 
 def _safe_upload_name(name: str) -> str | None:
@@ -337,8 +333,7 @@ def _safe_upload_name(name: str) -> str | None:
     # Windows reserved device names are special even with an extension
     # (CON.md → the console) and on any share served to Windows clients;
     # keep such uploads from landing on disk at all.
-    stem = cleaned.split(".", 1)[0].rstrip(" ").lower()
-    if stem in _RESERVED_DEVICES:
+    if fsutil.is_device_stem(cleaned):
         return None
     # stay within 120 characters without cutting the extension off: a
     # truncated "….pd" or extension-less file is then refused as an
