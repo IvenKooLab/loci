@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod migrate;
 pub mod retriever;
 pub mod store;
+pub mod time;
 pub mod tokenizer;
 
 pub use tokenizer::Tokenizer;

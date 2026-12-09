@@ -28,6 +28,7 @@ use loci_core::indexer::{ingest, IngestReport};
 use loci_core::loader::{self, load_one};
 use loci_core::retriever::{Filters, RetrievalConfig, Retriever};
 use loci_core::store::Store;
+use loci_core::time::{civil_from_unix, stamp};
 
 // one source of truth: the frontend lives in the Python build's web dir, and
 // both servers serve the same bytes — the two UIs cannot drift apart
@@ -1175,32 +1176,6 @@ fn note_front(tags: &[String], created: &str, title: &str) -> String {
     let tags: Vec<String> = tags.iter().map(|t| frontmatter_scalar(t)).collect();
     format!("---\ntags: [{}]\ncreated: {created}\ntitle: {}\n---\n",
             tags.join(", "), frontmatter_scalar(title))
-}
-
-/// Civil date and time (UTC) of a Unix timestamp, no chrono dependency.
-fn civil_from_unix(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    // Howard Hinnant's civil-from-days
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
-}
-
-/// `YYYY-MM-DD HH:MM` (UTC) — the form every other note's `created:` line
-/// and the console's mtimes take. The mtime column used to divide by 30-day
-/// months and 365-day years: a note written on 2026-12-09 showed as 2026-10-07.
-fn stamp(secs: i64) -> String {
-    let (y, mo, d, h, mi, _) = civil_from_unix(secs);
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}")
 }
 
 /// Civil date and time-of-day from the system clock, no chrono dependency.

@@ -518,14 +518,7 @@ fn stored_fingerprint(path: &Path) -> Option<String> {
 }
 
 fn format_time(secs: f64) -> String {
-    // HH:MM from an epoch-seconds value; the console shows the date separately
-    let total = secs as u64;
-    format!("{:04}-{:02}-{:02} {:02}:{:02}",
-        1970 + total / 31_536_000,
-        (total / 2_592_000) % 12 + 1,
-        (total / 86_400) % 30 + 1,
-        (total / 3600) % 24,
-        (total / 60) % 60)
+    crate::time::stamp(secs as i64)
 }
 
 /// A harness's memory files loaded as documents, ready to index.
@@ -641,6 +634,38 @@ mod tests {
     fn root_prefix_strips_the_wildcard() {
         assert_eq!(root_prefix("/v/**/*.md"), "/v");
         assert_eq!(root_prefix("/plain"), "/plain");
+    }
+
+    #[test]
+    fn last_update_is_a_calendar_date() {
+        // Months are not 30 days long. The console's mtime column used to
+        // divide the same way and was fixed; this one was left: a file
+        // changed on 2026-12-09 was reported as changed on 2026-10-07 — by
+        // `loci harness`, by brain_harness and on the console's harness
+        // cards alike.
+        assert_eq!(format_time(1_796_810_400.0), "2026-12-09 10:00");
+        assert_eq!(format_time(1_767_225_599.0), "2025-12-31 23:59"); // a second before 2026
+        assert_eq!(format_time(1_709_164_800.0), "2024-02-29 00:00");
+        assert_eq!(format_time(1_709_251_200.0), "2024-03-01 00:00");
+        assert_eq!(format_time(4_107_542_400.0), "2100-03-01 00:00"); // 2100 is no leap year
+        assert_eq!(format_time(0.0), "1970-01-01 00:00");
+        assert_eq!(format_time(-60.0), "1969-12-31 23:59");
+
+        // …and it is what the row a user reads carries
+        let dir = tmpdir("mtime");
+        let f = dir.join("a.md");
+        write(&f, "body");
+        let open = std::fs::File::options().write(true).open(&f).unwrap();
+        open
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_810_400))
+            .unwrap();
+        drop(open);
+        let mut cfg = crate::config::Config::default();
+        cfg.store.path = dir.join("index.db").to_string_lossy().to_string();
+        let store = crate::store::Store::open(cfg.store_path()).unwrap();
+        let h = harness("tool", "generic", vec![dir.to_str().unwrap()]);
+        let rows = stats(&cfg, &store, std::slice::from_ref(&h));
+        assert_eq!(rows[0].last_updated, "2026-12-09 10:00");
     }
 
     #[test]
