@@ -218,12 +218,33 @@ pub fn scan_root(root: &Path) -> Vec<Document> {
         if !entry.file_type().is_file() {
             continue;
         }
+        // Hidden directories are machinery, not notes: `.trash` is where a
+        // deleted note is parked (indexing it back in would resurrect
+        // everything ever deleted), `.git` and `.obsidian` are state. A
+        // hidden file at the top is a note like any other.
+        let under_hidden_dir = entry.depth() > 1
+            && entry.path().strip_prefix(root).ok().and_then(|rel| rel.parent())
+                .map(|rel| rel.components().any(is_hidden))
+                .unwrap_or(true);
+        if under_hidden_dir {
+            continue;
+        }
+        // OS noise: `~$foo.md` is Office's owner lock file; `._foo.md` an
+        // AppleDouble sidecar, binary
+        let name = entry.file_name().to_string_lossy();
+        if name.starts_with("~$") || name.starts_with("._") {
+            continue;
+        }
         if let Ok(Some(doc)) = load_one(entry.path()) {
             out.push(doc);
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
+}
+
+fn is_hidden(component: std::path::Component) -> bool {
+    matches!(component, std::path::Component::Normal(name) if name.to_string_lossy().starts_with('.'))
 }
 
 #[cfg(test)]
@@ -302,6 +323,36 @@ mod tests {
         assert_eq!(tag_text("say \"hi\""), "say \"hi\"");
         assert_eq!(tag_text("   "), "");
         assert_eq!(tag_text(&"x".repeat(100)), "x".repeat(60));
+    }
+
+    #[test]
+    fn hidden_directories_and_os_noise_are_not_documents() {
+        // `.trash` is where a deleted note is parked: indexing it back in
+        // would resurrect everything ever deleted. `.git` and `.obsidian`
+        // are state. `._foo.md` is an AppleDouble sidecar — binary, cut into
+        // NUL-laced chunks — and `~$foo.md` Office's owner lock file.
+        let dir = std::env::temp_dir().join(format!("loci-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for sub in ["", ".trash", ".obsidian", "sub/.git"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("a.md"), "visible").unwrap();
+        std::fs::write(dir.join(".trash/gone.md"), "a deleted note").unwrap();
+        std::fs::write(dir.join(".obsidian/workspace.md"), "app state").unwrap();
+        std::fs::write(dir.join("sub/.git/COMMIT.md"), "repo state").unwrap();
+        std::fs::write(dir.join("._a.md"), [0u8, 1, 2, 0x05, 0x16, 7]).unwrap();
+        std::fs::write(dir.join("~$a.md"), "owner lock").unwrap();
+        // a hidden file at the top is a note like any other (Python's rule cuts directories only)
+        std::fs::write(dir.join(".draft.md"), "a hidden note").unwrap();
+
+        let docs = scan_root(&dir);
+        let paths: Vec<String> = docs.iter().map(|d| d.path.to_string_lossy().to_string()).collect();
+        assert!(paths.iter().any(|p| p.ends_with("/a.md")), "{paths:?}");
+        assert!(paths.iter().any(|p| p.ends_with("/.draft.md")), "{paths:?}");
+        for not_a_note in ["/.trash/", "/.obsidian/", "/.git/", "/._a.md", "/~$a.md"] {
+            assert!(!paths.iter().any(|p| p.contains(not_a_note)), "{not_a_note}: {paths:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

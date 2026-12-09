@@ -1842,6 +1842,29 @@ mod tests {
         assert!(state().stall_after < Duration::from_secs(1), "the fixture must not wait a minute");
     }
 
+    #[test]
+    fn a_deleted_note_does_not_come_back_with_the_next_ingest() {
+        // Delete parks the note in `memories/.trash` and drops its chunks.
+        // The next ingest scanned the corpus root — `.trash` and all — and
+        // indexed it straight back: the button, or the next start-up.
+        let mut st = state();
+        st.cfg.sources = vec![loci_core::config::SourceConfig {
+            path: st.root.to_string_lossy().to_string(), chunk_size: None, chunk_overlap: None }];
+        let (code, _, body) = remember_write(&st, json!({"text": "the note to forget mentions zebras", "title": "forget me"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let name = the_note_path(&st).file_name().unwrap().to_string_lossy().to_string();
+        let (code, _, body) = memory_delete(&st, &name);
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(st.memories.join(".trash").join(&name).is_file());
+
+        let (code, _, body) = route(&st, "POST", "/ingest", "", json!({}), Instant::now());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let (code, _, body) = route(&st, "POST", "/search", "", json!({"query": "zebras"}), Instant::now());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(json_body(&body)["hits"].as_array().unwrap().is_empty(),
+                "the deleted note is back: {}", String::from_utf8_lossy(&body));
+    }
+
     // ---- what a new note's frontmatter is made of ----
 
     #[test]
