@@ -73,6 +73,114 @@
   health-checked on macOS/Linux; a hand-edited `graph.json` missing a key
   broke every graph reader
 
+### Fixed (Python build, 2026-12-09)
+- **The loopback console answered any web page the browser had open** — a
+  loopback connection with no credentials is the local user, by design, but
+  nothing told it apart from a request a web page made the browser send. A
+  page on any site could POST a text/plain body to `/remember` (a "simple"
+  request: no preflight) and write into the memory store every agent reads,
+  and one that rebinds its hostname to 127.0.0.1 could read it. A request
+  without a token now needs a loopback `Host`, and a write also an `Origin`
+  that is the console's own; the native console and the desktop app got the
+  same guard
+- **State tools wrote to the process cwd** — when a state tool was the first
+  call of a session nothing had loaded the config, so `brain_state_save`
+  answered "saved" into `<cwd>/state` and the next `brain_state_get`, with
+  the real config loaded, answered "(no such record)";
+  `brain_memory_health` reported an empty instance the same way
+- **A record a save had just written could be deleted, or undone** — the
+  stale cleanup after a save asked `os.path.samefile` whether an old-named
+  file was the record itself; when another writer replaced the record
+  between its two stats, the cleanup unlinked the new one (eight threads
+  saving one key; the next get answered `None`). And on a case-sensitive
+  volume the legacy-name fold renamed an old-spelled file over the record a
+  save had just written
+- **Two threads indexing one file: the later text never reached the index** —
+  a store write was a delete and then an add, and Chroma keeps the first of
+  two chunks with one id without a word. The console's memory save re-indexes
+  outside the pipeline lock, so two quick saves of one note raced, with no
+  error anywhere. The two steps are one now
+- **A file could be named after a Windows device** — a wiki topic `con` wrote
+  its page to the console and died in the replace step; a state type `aux`
+  could not be saved at all. Such a name gets a `+` in its stem, a character
+  no slug keeps, so no other key can produce the file
+- **`loci demo --reset` did not restore the pristine corpus** — it copied the
+  bundled files over what was there, so a note added to the demo directory
+  outlived every reset. It now clears a directory loci created from nothing
+  (stamped with the path it was made for) and leaves everything else alone;
+  `--dir` pointed at a file is refused in one line, not a `FileExistsError`
+- **`loci wiki <topic>` without keys** answered an `openai.OpenAIError`
+  traceback where `search` and `ask` print the configuration block;
+  `--suggest` stays keyless
+- **`loci remember` after an embedding-model change** ended with the guard's
+  message and never said the note was on disk. It answers as the MCP tool
+  does, and names the command that applies (`loci ingest --force`)
+- **`brain_wiki` with `k=0`** distilled the default 12 excerpts anyway
+  (`k or 12`), and a negative `k` was reported as an empty index; both are
+  answered before anything is retrieved
+- **The BM25 cache kept its key and its index in two steps** — a thread could
+  come back to another thread's index under its own key, and return it. Not
+  reachable today (one retriever, under one lock); pinned by a test and
+  stored in one step
+
+### Fixed (the native build — a first read end to end)
+- **MCP server**: `resources/read` answered every note — and notes that were
+  never indexed — with the whole corpus joined together; one byte that was
+  not UTF-8 ended the session with exit 0 and nothing said; a `tools/call`
+  without an id ran the tool and dropped only its answer; a JSON line that
+  was not an object, and `initialized` sent with an id, got no response at
+  all; a `k` too large for the machine overflowed and killed the process;
+  `prompts/get` without its topic rendered a prompt nobody asked for; a
+  resource URI with a loose `%` in front of a multi-byte character panicked
+  and ended the session
+- **The console's notes**: an edit saved in the editor was thrown away (the
+  old body was indexed again and the save answered 200); a title and tags
+  were spliced into the frontmatter bare, so a tag with a comma split in two
+  and a title with ` #` was cut off; a quoted title was listed with its
+  quotes on; a title in Chinese named its note `20261209-143000-.md`; two
+  notes remembered in the same second left one; a delete that could not move
+  the note answered "trashed"; dates were off by months (a note written on
+  2026-12-09 was listed as 2026-10-07) and `created:` had no date; the
+  browser was told to cache all of it for five minutes, so a saved note
+  showed its old text
+- **The console's requests**: a malformed request was answered as if it said
+  `{}` (`POST /ingest` with `Content-Length: abc` ran); every answer but 200
+  went out as "Not Found"; a connection that went quiet held its thread for
+  good; `?name=%€` killed the request thread with no response; a failed
+  search answered "(no results)" and a failed question "(nothing relevant in
+  the knowledge base)" — with the endpoint down; an upload answered with its
+  name as an array of numbers, one over 16 MiB went in anyway, and twelve of
+  one name started together overwrote each other
+- **The index**: a second embedding model was mixed in on a model change (or
+  `ingest --offline` over a real index), and every search after it ranked one
+  model's query vector against another's; vectors landed on the wrong chunks
+  when an endpoint answered out of order; a deleted note came back with the
+  next ingest; notes made in the console, and uploads, left the index on the
+  next ingest when the config lists sources of its own; an import could land
+  in an index of another model; a new index opened twice at once failed with
+  "database is locked"; a literal match outside the candidates was ranked,
+  then skipped
+- **Paths and config**: `LOCI_HOME` was never looked at, so each MCP client
+  got an instance of its own, reading `./config.toml` from wherever its host
+  launched it; `~/` in a configured path was taken literally (a store at
+  `~/index.db` was created under a directory named `~`); `ingest --offline`
+  demanded an embedding key; a tokenizer this build does not have was used
+  as `default` without a word; an overlap as large as the chunk size made a
+  chunk per character, and a size below 1 indexed nothing
+- **Harness**: "last update" was two months off (the same 30-day months the
+  Memories tab had); a root written as a bare glob (`*.md`) matched nothing,
+  and one starting with a multi-byte character panicked the process
+- **`loci doctor --offline`** printed `✓ embed endpoint reachable` for an
+  endpoint it had never talked to
+
+### Fixed (the desktop shell)
+- **A packaged app opened a window on a port nobody served** — the corpus is
+  kept beside the executable, which is read-only as often as not once
+  packaged: an installer's Program Files, a mounted AppImage, the place macOS
+  moves a downloaded app to before launching it. The server could not start,
+  its error was dropped, and the window opened anyway. The application's own
+  data directory is the second choice now
+
 ## v0.10.2 — 2026-11-22
 
 Two full hardening passes (black-box probing against a live instance, a
