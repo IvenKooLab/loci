@@ -465,7 +465,10 @@ fn handle(state: &ConsoleState, stream: &mut TcpStream) -> std::io::Result<()> {
 
     let started = Instant::now();
     let (status, ctype, body) = route(state, &method, &path, &query, body, started);
-    let _ = respond_bytes(stream, status, &ctype, &body);
+    // the shell is files; everything else is this instance's data a moment
+    // ago, and a browser told `max-age` answers from its cache without asking
+    let cache = if shell { "max-age=300" } else { "no-store" };
+    let _ = respond_bytes(stream, status, &ctype, &body, cache);
     Ok(())
 }
 
@@ -481,9 +484,9 @@ fn reason(status: u16) -> &'static str {
 }
 
 fn respond_bytes(stream: &mut TcpStream, status: u16, ctype: &str,
-                 body: &[u8]) -> std::io::Result<()> {
+                 body: &[u8], cache: &str) -> std::io::Result<()> {
     let head = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: max-age=300\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n",
         reason(status),
         body.len()
     );
@@ -1652,6 +1655,38 @@ mod tests {
         let (status, out) = request(&st, &req("GET", "/health", Some("127.0.0.1"), None, ""));
         assert_eq!(status, 200, "{out}");
         assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
+    }
+
+    #[test]
+    fn the_browser_is_not_asked_to_cache_data() {
+        // Every answer went out with `Cache-Control: max-age=300`, the
+        // memories and the harness digests included. A browser serves a
+        // fresh answer for five minutes without asking again: a note saved
+        // and reopened showed its old text, a new note was missing from the
+        // list, an ingest left the Sources tab as it was.
+        let st = state();
+        let (code, _, body) = memory_write(&st, json!({"text": "note body", "title": "note"}));
+        assert_eq!(code, 200);
+        let name = Path::new(json_body(&body)["path"].as_str().unwrap())
+            .file_name().unwrap().to_string_lossy().to_string();
+        let note = format!("/memory?name={name}");
+        for path in ["/memories", "/health", "/stats", "/harness", "/sources", "/queries", "/audit"] {
+            let (status, out) = request(&st, &req("GET", path, Some("127.0.0.1"), None, ""));
+            assert_eq!(status, 200, "{path}: {out}");
+            assert!(out.contains("\r\nCache-Control: no-store\r\n"), "{path}: {out}");
+        }
+        let (status, out) = request(&st, &req("GET", &note, Some("127.0.0.1"), None, ""));
+        assert_eq!(status, 200, "{out}");
+        assert!(out.contains("\r\nCache-Control: no-store\r\n"), "{out}");
+        assert!(out.contains("note body"), "{out}");
+
+        // the shell is three files that change only with a release: five
+        // minutes is fine for them
+        for path in ["/ui", "/ui/app.js", "/ui/style.css"] {
+            let (status, out) = request(&st, &req("GET", path, Some("127.0.0.1"), None, ""));
+            assert_eq!(status, 200, "{path}");
+            assert!(out.contains("\r\nCache-Control: max-age=300\r\n"), "{path}");
+        }
     }
 
     // ---- a peer that stops talking ----
