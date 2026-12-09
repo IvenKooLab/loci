@@ -884,6 +884,31 @@ fn note_base_name(title: &str) -> String {
     format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{sec:02}-{}", slugify(title))
 }
 
+/// Make a new note under `dir` and write it. The name is claimed before
+/// anything is written (create-new), so two writers in the same second with
+/// the same title get two notes. It used to be picked by looking whether
+/// the file was there yet: 16 writers that looked at the same moment all
+/// took the same name and left 2 notes. The text goes in through a staging
+/// file, and a write that fails is reported — not left as an empty note.
+fn create_note(dir: &Path, base: &str, text: &str) -> std::io::Result<PathBuf> {
+    let (mut path, mut n) = (dir.join(format!("{base}.md")), 2);
+    loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = dir.join(format!("{base}-{n}.md"));
+                n += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if let Err(e) = write_atomic(&path, text) {
+        let _ = std::fs::remove_file(&path);    // the claim, still empty
+        return Err(e);
+    }
+    Ok(path)
+}
+
 /// The title's slug, the way loci.memories.slugify makes it: a run of
 /// anything but letters, digits, `_` and `-` is one `-`, the letters of every
 /// script stay (`架构决策` used to come out as nothing), 48 characters at
@@ -972,21 +997,14 @@ fn remember_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     let title = note_title(&text, body.get("title"));
 
     std::fs::create_dir_all(&state.memories).ok();
-    let base = note_base_name(&title);
-    let mut path = state.memories.join(format!("{base}.md"));
-    let mut n = 2;
-    while path.exists() {                       // two IDEs writing in the same second
-        path = state.memories.join(format!("{base}-{n}.md"));
-        n += 1;
-    }
     let iso = stamp(unix_now());
     let front = note_front(&tags, &iso, &title);
-    let tmp = path.with_extension("md.tmp");
-    if std::fs::write(&tmp, format!("{front}# {title}\n\n{text}\n")).is_err() {
-        return (500, "application/json".into(),
-                json!({"error": "cannot write memory file"}).to_string().into_bytes());
-    }
-    std::fs::rename(&tmp, &path).ok();          // atomic, overwrites on Windows
+    let path = match create_note(&state.memories, &note_base_name(&title),
+                                 &format!("{front}# {title}\n\n{text}\n")) {
+        Ok(path) => path,
+        Err(_) => return (500, "application/json".into(),
+                          json!({"error": "cannot write memory file"}).to_string().into_bytes()),
+    };
 
     match index_one(state, &path) {
         Ok(chunks) => {
@@ -1171,17 +1189,17 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         }
         None => {
             let title = note_title(&text, body.get("title"));
-            let ts = unix_now();
-            let mut path = state.memories.join(format!("{ts}-{}.md", slugify(&title)));
-            let mut n = 2;
-            while path.exists() {
-                path = state.memories.join(format!("{ts}-{}-{n}.md", slugify(&title)));
-                n += 1;
-            }
-            let iso = stamp(unix_now());       // `created:` carries the date, like every other note
+            // named like any other note — the Python console names this one
+            // `YYYYMMDD-HHMMSS-slug.md` too, and a list sorted by name is a
+            // timeline
+            let iso = stamp(unix_now());
             let front = note_front(&["memory".to_string()], &iso, &title);
-            std::fs::write(&path, format!("{front}# {title}\n\n{text}\n")).ok();
-            path
+            match create_note(&state.memories, &note_base_name(&title),
+                              &format!("{front}# {title}\n\n{text}\n")) {
+                Ok(path) => path,
+                Err(_) => return (500, "application/json".into(),
+                                  json!({"error": "cannot write memory file"}).to_string().into_bytes()),
+            }
         }
     };
 
@@ -1561,6 +1579,33 @@ mod tests {
         let (code, _, body) = remember_write(&st, json!({"text": "body", "title": "架".repeat(80)}));
         assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
         assert_eq!(memory_files(&st).len(), 1);
+    }
+
+    #[test]
+    fn remembers_in_the_same_second_each_keep_their_note() {
+        // The name was picked by looking whether the file was there yet. Two
+        // writers in the same second with the same title looked at the same
+        // moment, both took the same name, and one overwrote the other's
+        // note — through one shared staging file, too.
+        let st = Arc::new(state());
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let st = Arc::clone(&st);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let (code, _, body) = remember_write(&st, json!({
+                        "text": format!("note number {i}"), "title": "same title"}));
+                    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let names = memory_files(&st);
+        assert_eq!(names.len(), 16, "{names:?}");
     }
 
     // ---- what a new note's frontmatter is made of ----
