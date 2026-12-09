@@ -71,12 +71,13 @@ impl McpServer {
                 "error": {"code": -32600, "message": "invalid request: expected a JSON object"}
             }));
         }
-        let id = req.get("id").cloned();
+        // A notification carries no id. It is never answered — and never
+        // acted on: a `tools/call` without an id is not a call, but it used
+        // to run and only have its response dropped, so a line nobody was
+        // waiting for ingested the sources. (`initialized` arrives here too.)
+        let id = req.get("id").cloned()?;
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or(json!({}));
-
-        // notifications carry no id and must not be answered
-        let is_notification = id.is_none();
 
         let result = match method {
             "initialize" => Ok(json!({
@@ -88,14 +89,6 @@ impl McpServer {
                 },
                 "serverInfo": {"name": "loci", "version": env!("CARGO_PKG_VERSION")}
             })),
-            "notifications/initialized" | "initialized" => {
-                // a notification in the protocol; sent WITH an id it is a
-                // request that is owed an answer, and it used to get none
-                if is_notification {
-                    return None;
-                }
-                Err((-32601, format!("method not found: {method}")))
-            }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tool_definitions()})),
             "tools/call" => self.call_tool(&params),
@@ -106,10 +99,7 @@ impl McpServer {
             other => Err((-32601, format!("method not found: {other}"))),
         };
 
-        if is_notification {
-            return None;
-        }
-        let id = id.unwrap_or(Value::Null);
+        // an explicit `"id": null` is a request too, answered with that id
         Some(match result {
             Ok(value) => json!({"jsonrpc": "2.0", "id": id, "result": value}),
             Err((code, message)) => json!({
@@ -682,5 +672,28 @@ mod tests {
         assert!(s
             .handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .is_none());
+    }
+
+    #[test]
+    fn a_notification_never_runs_a_tool() {
+        // A `tools/call` without an id was executed and only its response was
+        // dropped: a line nobody is waiting for ingested the sources. The
+        // Python build ignores notifications entirely.
+        let mut s = server();
+        let root = std::path::PathBuf::from(&s.cfg.sources[0].path);
+        std::fs::write(root.join("a.md"), "# Note\n\nquietly indexed").unwrap();
+        let line = json!({
+            "jsonrpc": "2.0", "method": "tools/call",
+            "params": {"name": "brain_ingest", "arguments": {}}
+        })
+        .to_string();
+        assert!(s.handle_line(&line).is_none());
+
+        let r = call(&mut s, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "brain_stats", "arguments": {}}
+        }));
+        let text = r["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("index is empty"), "{text}");
     }
 }
