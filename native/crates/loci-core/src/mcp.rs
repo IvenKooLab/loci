@@ -62,6 +62,15 @@ impl McpServer {
                 }))
             }
         };
+        // Valid JSON, but not a request object (an array, a number, null):
+        // there is no `id` to find on it, so the line read as a notification
+        // and a strict client waited forever for an answer that never came.
+        if !req.is_object() {
+            return Some(json!({
+                "jsonrpc": "2.0", "id": Value::Null,
+                "error": {"code": -32600, "message": "invalid request: expected a JSON object"}
+            }));
+        }
         let id = req.get("id").cloned();
         let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or(json!({}));
@@ -639,5 +648,16 @@ mod tests {
             "params": {"uri": "brain://note/%2Fnowhere%2Fnope.md"}
         }));
         assert_eq!(gone["error"]["code"], -32002);
+    }
+
+    #[test]
+    fn valid_json_that_is_not_an_object_is_answered() {
+        // There is no `id` to find on an array or a number, so the line read
+        // as a notification and a strict client waited forever.
+        let mut s = server();
+        for line in ["[1,2,3]", "42", "null", "\"hello\"", "true"] {
+            let r = s.handle_line(line).expect("an invalid request is still answered");
+            assert_eq!(r["error"]["code"], -32600, "{line}");
+        }
     }
 }
