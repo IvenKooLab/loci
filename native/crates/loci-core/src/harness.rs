@@ -26,13 +26,29 @@ pub struct Harness {
 }
 
 /// Scan preset per harness kind. `generic` is recursive, `codex` is defined as
-/// top level only, `zcode` looks in its projects layout first.
+/// top level only, `zcode` looks in its projects layout first. The patterns
+/// match by NAME only, as the Python build's do: markdown-ness is decided by
+/// a folded suffix check afterwards, so `NOTE.MD` — a good note on a
+/// case-insensitive volume — is not skipped by a pattern that spells `.md`.
 fn type_globs(kind: &str) -> &'static [&'static str] {
     match kind {
-        "zcode" => &["projects/*/memory/*.md"],
-        "codex" => &["*.md"],
-        _ => &["**/*.md"],
+        "zcode" => &["projects/*/memory/*"],
+        "codex" => &["*"],
+        _ => &["**/*"],
     }
+}
+
+/// What counts as a note under a harness root — the Python build's rule
+/// (`harness._markdown_under`): a `.md` suffix however it is cased, and
+/// neither a macOS `._` AppleDouble sidecar nor an Office `~$` lock file.
+fn is_note(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if name.starts_with("._") || name.starts_with("~$") {
+        return false;
+    }
+    path.is_file()
+        && path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md"))
+            == Some(true)
 }
 
 /// Kinds that fall back to a recursive scan when their own pattern matches
@@ -279,19 +295,22 @@ fn scan_root(root: &Path, kind: &str) -> BTreeSet<PathBuf> {
         return found;
     }
     if root.is_file() {
-        if root.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")) == Some(true) {
+        if is_note(root) {
             found.insert(root.to_path_buf());
         }
         return found;
     }
+    let notes_under = |pattern: &str| -> BTreeSet<PathBuf> {
+        glob_files(root, pattern).into_iter().filter(|p| is_note(p)).collect()
+    };
     for pattern in type_globs(kind) {
-        let hits = glob_files(root, pattern);
+        let hits = notes_under(pattern);
         if !hits.is_empty() {
             return hits;
         }
     }
     if has_recursive_fallback(kind) {
-        return glob_files(root, "**/*.md");
+        return notes_under("**/*");
     }
     found
 }
@@ -305,15 +324,38 @@ pub fn glob_files(base: &Path, pattern: &str) -> BTreeSet<PathBuf> {
     out
 }
 
+/// A wildcard never names what starts with a dot — Python's globs do not
+/// either. `.trash` is where a tool parks what it deleted, `.obsidian` and
+/// `.git` are state, `._note.md` is a sidecar: a harness that walked into
+/// them counted all of it as memory.
+fn is_dot_str(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+fn is_dot_name(path: &Path) -> bool {
+    path.file_name().map(|n| is_dot_str(&n.to_string_lossy())).unwrap_or(false)
+}
+
 fn walk(dir: &Path, parts: &[&str], out: &mut BTreeSet<PathBuf>) {
     let Some((head, rest)) = parts.split_first() else { return };
     if *head == "**" {
         // zero directories, then one level deeper (recursively)
         walk(dir, rest, out);
+        if rest.is_empty() {
+            // `**` and nothing more is everything there is, at every depth
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_file() && !is_dot_name(&path) {
+                        out.insert(path);
+                    }
+                }
+            }
+        }
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() {
+                if path.is_dir() && !is_dot_name(&path) {
                     walk(&path, parts, out);
                 }
             }
@@ -330,7 +372,7 @@ fn walk(dir: &Path, parts: &[&str], out: &mut BTreeSet<PathBuf>) {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if !name.starts_with(prefix) || !name.ends_with(suffix) {
+                if is_dot_str(&name) || !name.starts_with(prefix) || !name.ends_with(suffix) {
                     continue;
                 }
                 let path = entry.path();
@@ -387,11 +429,7 @@ pub fn memory_files(h: &Harness) -> Vec<PathBuf> {
         if is_glob(root) {
             // split "base" from the pattern so glob_files can walk it
             let (base, pattern) = split_glob(root);
-            for p in glob_files(&base, pattern) {
-                if p.is_file() {
-                    files.insert(p);
-                }
-            }
+            files.extend(glob_files(&base, pattern).into_iter().filter(|p| is_note(p)));
             continue;
         }
         files.extend(scan_root(Path::new(root), &h.kind));
@@ -607,6 +645,45 @@ mod tests {
         write(&dir.join("x/y/z.md"), "deep");
         let h = harness("g", "generic", vec![dir.to_str().unwrap()]);
         assert_eq!(memory_files(&h).len(), 1);
+    }
+
+    #[test]
+    fn the_scan_keeps_what_the_python_build_counts_as_a_note() {
+        // The Python build's rule for a harness root (harness._markdown_under):
+        // a `.md` suffix however it is cased, no macOS `._` AppleDouble
+        // sidecar, no Office `~$` lock file — and its globs never name
+        // anything that starts with a dot. This scan had none of that: a
+        // harness counted the notes its tool had deleted (they are parked in
+        // `.trash`), a vault's `.obsidian` configuration, and a sidecar for
+        // every note on a USB stick; and it missed `NOTE.MD`. A pattern that
+        // is `**` and nothing more matched nothing at all.
+        let dir = tmpdir("rules");
+        for rel in ["a.md", "NOTE.MD", "._a.md", "~$a.md", ".trash/gone.md",
+                    ".obsidian/conf.md", "sub/.hidden/y.md", "sub/keep.md",
+                    "sub/._keep.md", "sub/notes.txt", "sub/deep/z.md"] {
+            write(&dir.join(rel), "x");
+        }
+        let names = |roots: Vec<&str>| -> Vec<String> {
+            memory_files(&harness("h", "generic", roots))
+                .iter()
+                .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().to_string())
+                .collect()
+        };
+        let kept = vec!["NOTE.MD".to_string(), "a.md".into(),
+                        "sub/deep/z.md".into(), "sub/keep.md".into()];
+
+        // a directory root
+        assert_eq!(names(vec![dir.to_str().unwrap()]), kept);
+        // a root given as a glob that asks for every name
+        let by_name = format!("{}/**/*", dir.display());
+        assert_eq!(names(vec![&by_name]), kept);
+        let everything = format!("{}/**", dir.display());
+        assert_eq!(names(vec![&everything]), kept);
+        // a pattern that spells the suffix out is case-sensitive, as a
+        // shell's is
+        let spelled = format!("{}/**/*.md", dir.display());
+        assert_eq!(names(vec![&spelled]),
+                   vec!["a.md".to_string(), "sub/deep/z.md".into(), "sub/keep.md".into()]);
     }
 
     #[test]
