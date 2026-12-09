@@ -4,9 +4,14 @@ config.toml
 /native/.cargo/config.toml      # machine-local SDK pin, see native/README.md
 
 # ---- indexes and generated data ----
+# the default instance paths, as they land when loci runs from the repo
+# root: a memory note and an empty native index were swept in this way
 chroma_db/
 data/
 /wiki/
+/memories/
+/index.db
+/queries.jsonl
 generated/
 loci-demo-notes/
 *.db
