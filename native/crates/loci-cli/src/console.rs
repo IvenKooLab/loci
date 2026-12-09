@@ -289,37 +289,124 @@ fn trusted(method: &str, host: Option<&str>, origin: Option<&str>) -> bool {
     true
 }
 
-fn handle(state: &ConsoleState, stream: &mut TcpStream) -> std::io::Result<()> {
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    let first = line.clone();
-    let method = first.split_whitespace().next().unwrap_or("").to_string();
-    let target = first.split_whitespace().nth(1).unwrap_or("/").to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target, String::new()),
-    };
+/// What a request head may occupy: http.server's own limits.
+const MAX_LINE: usize = 65_536;
+const MAX_HEADERS: usize = 100;
 
-    let mut length = 0usize;
-    let mut host: Option<String> = None;
-    let mut origin: Option<String> = None;
-    loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h)? == 0 || h.trim().is_empty() {
-            break;
+/// The request head as the wire gave it: a request line, then headers.
+struct Head {
+    method: String,
+    path: String,
+    query: String,
+    length: Option<String>,
+    host: Option<String>,
+    origin: Option<String>,
+}
+
+/// One line of the request head, without its end of line. `None` at EOF; an
+/// error when the line is longer than MAX_LINE.
+fn read_head_line(reader: &mut BufReader<TcpStream>, what: &str) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    let n = reader.take(MAX_LINE as u64 + 1).read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if !buf.ends_with(b"\n") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData, format!("{what} too long")));
+    }
+    while buf.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+        buf.pop();
+    }
+    // any byte goes: a client may send a header as it is written, and
+    // http.server never fails on one
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+fn read_head(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<Head>> {
+    // a blank line before the request line is tolerated, as http.server does
+    let mut head = loop {
+        match read_head_line(reader, "request line")? {
+            None => return Ok(None),               // closed without asking anything
+            Some(line) if line.is_empty() => {}
+            Some(line) => {
+                let target = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (path, query) = match target.split_once('?') {
+                    Some((p, q)) => (p.to_string(), q.to_string()),
+                    None => (target, String::new()),
+                };
+                break Head {
+                    method: line.split_whitespace().next().unwrap_or("").to_string(),
+                    path,
+                    query,
+                    length: None,
+                    host: None,
+                    origin: None,
+                };
+            }
         }
-        let (name, value) = match h.split_once(':') {
-            Some((n, v)) => (n.to_ascii_lowercase(), v.trim()),
-            None => (String::new(), ""),
-        };
-        match name.as_str() {
-            "content-length" => length = value.parse().unwrap_or(0),
-            "host" => host = Some(value.to_string()),
-            "origin" => origin = Some(value.to_string()),
-            _ => {}
+    };
+    for _ in 0..MAX_HEADERS {
+        match read_head_line(reader, "header")? {
+            None => return Ok(Some(head)),         // EOF ends the head as well
+            Some(h) if h.is_empty() => return Ok(Some(head)),
+            Some(h) => {
+                let (name, value) = match h.split_once(':') {
+                    Some((n, v)) => (n.to_ascii_lowercase(), v.trim().to_string()),
+                    None => (String::new(), String::new()),
+                };
+                match name.as_str() {
+                    "content-length" => head.length = Some(value),
+                    "host" => head.host = Some(value),
+                    "origin" => head.origin = Some(value),
+                    _ => {}
+                }
+            }
         }
     }
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "too many headers"))
+}
+
+/// `Content-Length` as the Python console reads it: anything but a
+/// non-negative integer is refused (400), and a body over the route's limit
+/// is too large (413) — whatever its digits are worth.
+fn content_length(raw: Option<&str>, cap: usize) -> Result<usize, (u16, String)> {
+    let invalid = || (400, "invalid Content-Length".to_string());
+    let too_large = || (413, format!("body exceeds {} MiB", cap >> 20));
+    let Some(raw) = raw else { return Ok(0) };
+    let t = raw.trim();
+    let (negative, digits) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let n = match digits.parse::<u128>() {
+        Ok(n) => n,
+        // all digits and still too long for u128: over any limit there is
+        Err(_) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => u128::MAX,
+        Err(_) => return Err(invalid()),
+    };
+    if negative && n != 0 {
+        return Err(invalid());
+    }
+    if n > cap as u128 {
+        return Err(too_large());
+    }
+    Ok(n as usize)
+}
+
+fn bad_request(stream: &mut TcpStream, error: &str) -> std::io::Result<()> {
+    respond(stream, 400, "application/json", &json!({ "error": error }).to_string())
+}
+
+fn handle(state: &ConsoleState, stream: &mut TcpStream) -> std::io::Result<()> {
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let head = match read_head(&mut reader) {
+        Ok(Some(head)) => head,
+        Ok(None) => return Ok(()),                 // closed without asking anything
+        Err(e) => return bad_request(stream, &e.to_string()),
+    };
+    let Head { method, path, query, length, host, origin } = head;
+
     // the public shell carries no data; everything else is held to the trust
     let shell = matches!(path.as_str(), "/ui" | "/ui/app.js" | "/ui/style.css")
         || path.starts_with("/icons/");
@@ -330,15 +417,32 @@ fn handle(state: &ConsoleState, stream: &mut TcpStream) -> std::io::Result<()> {
         }).to_string());
     }
     let cap = if path == "/upload" { 24 << 20 } else { 1 << 20 };
-    if length > cap {
-        return respond(stream, 413, "application/json",
-                       &json!({"error": format!("body exceeds {} MiB", cap >> 20)}).to_string());
-    }
+    let length = match content_length(length.as_deref(), cap) {
+        Ok(n) => n,
+        Err((status, error)) => {
+            return respond(stream, status, "application/json", &json!({ "error": error }).to_string());
+        }
+    };
     let mut body_bytes = vec![0u8; length];
     if length > 0 {
-        reader.read_exact(&mut body_bytes)?;
+        if let Err(e) = reader.read_exact(&mut body_bytes) {
+            // hung up before the body it announced: there is nothing to parse
+            return if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                bad_request(stream, "invalid JSON body")
+            } else {
+                Err(e)
+            };
+        }
     }
-    let body: Value = serde_json::from_slice(&body_bytes).unwrap_or(json!({}));
+    let body: Value = if body_bytes.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&body_bytes) {
+            Ok(v @ Value::Object(_)) => v,
+            Ok(_) => return bad_request(stream, "JSON body must be an object"),
+            Err(_) => return bad_request(stream, "invalid JSON body"),
+        }
+    };
 
     let started = Instant::now();
     let (status, ctype, body) = route(state, &method, &path, &query, body, started);
@@ -1332,15 +1436,23 @@ mod tests {
 
     /// The status line and everything after it.
     fn request(st: &ConsoleState, raw: &str) -> (u16, String) {
+        request_bytes(st, raw.as_bytes())
+    }
+
+    /// The status and the response as text — `(0, "")` when nothing came back.
+    fn request_bytes(st: &ConsoleState, raw: &[u8]) -> (u16, String) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut server, _) = listener.accept().unwrap();
-        client.write_all(raw.as_bytes()).unwrap();
-        handle(st, &mut server).unwrap();
+        // A refused request is answered before it is all in, so the rest of
+        // the write may be cut short and the read may see a reset instead.
+        let _ = client.write_all(raw);
+        let _ = handle(st, &mut server);
         drop(server);
         drop(listener);
-        let mut out = String::new();
-        client.read_to_string(&mut out).unwrap();
+        let mut bytes = Vec::new();
+        let _ = client.read_to_end(&mut bytes);
+        let out = String::from_utf8_lossy(&bytes).into_owned();
         let status = out.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
         (status, out)
     }
@@ -1457,6 +1569,105 @@ mod tests {
     fn such_a_request_is_answered_like_any_other() {
         let st = state();
         let (status, out) = request(&st, "GET /memories?name=%€ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        assert_eq!(status, 200, "{out}");
+    }
+
+    // ---- malformed requests: answered as the Python console answers them ----
+
+    /// `POST /ingest` with the given `Content-Length` value and body.
+    fn post_length(length: &str, body: &str) -> String {
+        format!("POST /ingest HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+                 Content-Length: {length}\r\nConnection: close\r\n\r\n{body}")
+    }
+
+    #[test]
+    fn a_content_length_that_is_not_a_non_negative_integer_is_refused() {
+        // It parsed to 0 on failure, so the request went through as a
+        // bodyless one and was answered with whatever `{}` earns on its route.
+        for length in ["abc", "-5", "5x", "1.5", "--5", "+-5"] {
+            let st = state();
+            let (status, out) = request(&st, &post_length(length, r#"{"force":true}"#));
+            assert_eq!(status, 400, "Content-Length: {length}: {out}");
+            assert!(out.contains("invalid Content-Length"), "Content-Length: {length}: {out}");
+            assert!(st.audit.lock().unwrap().is_empty(), "Content-Length: {length}");
+        }
+    }
+
+    #[test]
+    fn a_body_over_the_limit_is_too_large_whatever_its_length_says() {
+        let st = state();
+        let (status, out) = request(&st, &post_length("2000000", "{}"));
+        assert_eq!(status, 413, "{out}");
+        // too big for the machine is still too big
+        let (status, out) = request(&st, &post_length("99999999999999999999999999", "{}"));
+        assert_eq!(status, 413, "{out}");
+    }
+
+    #[test]
+    fn a_body_that_is_not_a_json_object_is_refused_before_anything_runs() {
+        // Anything serde_json could not read — or that was not an object —
+        // became `{}`: a client sending `[]` to /ingest had "index
+        // everything" run on it and got a 200.
+        let st = state();
+        for body in [r#"[{"force":true}]"#, r#""force""#, "true", "123"] {
+            let (status, out) = request(&st, &post_length(&body.len().to_string(), body));
+            assert_eq!(status, 400, "{body}: {out}");
+            assert!(out.contains("must be an object"), "{body}: {out}");
+        }
+        for body in ["not json", "{", r#"{"force":tru}"#] {
+            let (status, out) = request(&st, &post_length(&body.len().to_string(), body));
+            assert_eq!(status, 400, "{body}: {out}");
+            assert!(out.contains("invalid JSON body"), "{body}: {out}");
+        }
+        assert!(st.audit.lock().unwrap().is_empty(), "nothing ran");
+
+        // an empty body is still an empty object, as in the Python console
+        let (status, out) = request(&st, &post_length("0", ""));
+        assert_eq!(status, 200, "{out}");
+    }
+
+    #[test]
+    fn a_header_that_is_not_utf8_is_still_a_request() {
+        // Headers were read as String: one raw byte outside UTF-8 (a client
+        // sending a non-ASCII header as it is written) failed the read and
+        // the connection was closed without a word. http.server reads them
+        // as latin-1 and never fails.
+        let st = state();
+        let (status, out) = request_bytes(&st,
+            b"GET /memories HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Note: caf\xe9\r\nConnection: close\r\n\r\n");
+        assert_eq!(status, 200, "{out}");
+        let (status, out) = request_bytes(&st,
+            b"GET /memories?name=caf\xe9\xff HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        assert_eq!(status, 200, "{out}");
+    }
+
+    #[test]
+    fn a_request_head_has_bounds() {
+        // No line count and no line length: a request could grow the read
+        // buffer for as long as it cared to. http.server stops at 100
+        // headers and 64 KiB a line; so does this.
+        let st = state();
+        let many = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Connection: close\r\n\r\n",
+                           "X-Pad: 0\r\n".repeat(200));
+        let (status, out) = request(&st, &many);
+        assert_eq!(status, 400, "{out}");
+        assert!(out.contains("too many headers"), "{out}");
+        let long = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: {}\r\nConnection: close\r\n\r\n",
+                           "0".repeat(100_000));
+        // the line is answered — and the connection closed — while the
+        // client is still writing it: a 400, or a reset
+        assert_ne!(request(&st, &long).0, 200);
+        // …and a normal head is nowhere near them
+        let many = format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Connection: close\r\n\r\n",
+                           "X-Pad: 0\r\n".repeat(90));
+        assert_eq!(request(&st, &many).0, 200);
+    }
+
+    #[test]
+    fn a_leading_blank_line_is_skipped() {
+        // http.server tolerates one; here the request line was read from it
+        let st = state();
+        let (status, out) = request(&st, "\r\nGET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
         assert_eq!(status, 200, "{out}");
     }
 }
