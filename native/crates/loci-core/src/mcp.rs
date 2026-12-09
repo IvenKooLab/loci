@@ -332,13 +332,20 @@ fn urlencode(s: &str) -> String {
         .collect()
 }
 
+/// Percent-decode a resource URI's path. A `%` that escapes nothing — `%zz`,
+/// a `%` at the end, or one in front of a multi-byte character — stays as
+/// written, and the note it names is simply not found.
 fn urldecode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            // the two bytes after '%', read as bytes: `&s[i + 1..i + 3]` cut
+            // a multi-byte character in the middle when they start one, and
+            // the panic ended the session
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -611,6 +618,56 @@ mod tests {
         let original = "/Users/me/My Notes/decisions.md";
         assert_eq!(urldecode(&urlencode(original)), original);
         assert!(!urlencode(original).contains(' '));
+    }
+
+    #[test]
+    fn decoding_leaves_a_percent_that_escapes_nothing_as_written() {
+        assert_eq!(urldecode("%€"), "%€");
+        assert_eq!(urldecode("%💰x"), "%💰x");
+        assert_eq!(urldecode("100%"), "100%");
+        assert_eq!(urldecode("%4"), "%4");
+        assert_eq!(urldecode("%zz"), "%zz");
+        assert_eq!(urldecode("a%2Fb%2fc"), "a/b/c");
+        assert_eq!(urldecode("%e7%ac%94%e8%ae%b0.md"), "笔记.md");
+    }
+
+    #[test]
+    fn a_percent_in_front_of_a_multibyte_character_does_not_end_the_session() {
+        // The two bytes after '%' were taken as `&s[i + 1..i + 3]`. Where
+        // they start a multi-byte character that cut is not on a char
+        // boundary, and the panic went through `serve` and out of the
+        // process: one `resources/read` for a note called "100%确定.md" and
+        // the session was over — every tool gone until the client restarted
+        // the server. A URI that names no note is "resource not found".
+        let mut s = server();
+        let mut input = String::new();
+        for (id, uri) in ["brain://note/%€", "brain://note/a%€b", "brain://note/100%确定.md"]
+            .iter()
+            .enumerate()
+        {
+            input.push_str(&format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": id, "method": "resources/read",
+                       "params": {"uri": uri}})
+            ));
+        }
+        input.push_str(&format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "id": 9, "method": "ping"})
+        ));
+        let mut out = Vec::new();
+        s.serve(std::io::Cursor::new(input), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 4, "{text}");
+        for answered in &lines[..3] {
+            assert_eq!(answered["error"]["code"], -32002, "{answered}");
+        }
+        assert_eq!(lines[3]["id"], 9, "{text}");
+        assert!(lines[3]["result"].is_object(), "{text}");
     }
 
     #[test]
