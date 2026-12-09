@@ -825,6 +825,48 @@ fn now_datetime() -> (i64, u32, u32, u32, u32, u32) {
     (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
 }
 
+/// Does `text` open with its own frontmatter block — `---`, then a closing
+/// `---` on its own line? A body that merely quotes a yaml example does not.
+fn has_frontmatter(text: &str) -> bool {
+    frontmatter_end(text).is_some()
+}
+
+/// Length of a leading frontmatter block, closing marker included.
+fn frontmatter_end(text: &str) -> Option<usize> {
+    let rest = text.strip_prefix("---")?;
+    let mut from = 0;
+    while let Some(i) = rest[from..].find("\n---") {
+        let after = &rest[from + i + 4..];
+        if after.is_empty() || after.starts_with(['\n', '\r']) {
+            return Some(3 + from + i + 4);
+        }
+        from += i + 4;                      // `---` mid-line: not the closing marker
+    }
+    None
+}
+
+/// A note's leading frontmatter block, to be kept across a body-only save.
+fn frontmatter_block(text: &str) -> Option<&str> {
+    text.get(..frontmatter_end(text)?)
+}
+
+/// Write through a sibling staging file and rename over the target: an edit
+/// that dies half-way leaves the note as it was, not truncated.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let tmp = path.with_extension(format!(
+        "{}.tmp-{}-{nanos}",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("md"),
+        std::process::id()
+    ));
+    std::fs::write(&tmp, text)?;
+    let done = std::fs::rename(&tmp, path);
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if text.is_empty() {
@@ -833,10 +875,33 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     std::fs::create_dir_all(&state.memories).ok();
 
     let path = match body.get("name").and_then(|v| v.as_str()) {
-        Some(name) => match safe_memory(state, name) {
-            Some(p) => p,                                   // update: keep frontmatter
-            None => return (404, "application/json".into(), json!({"error": "not found"}).to_string().into_bytes()),
-        },
+        Some(name) => {
+            let p = match safe_memory(state, name) {
+                Some(p) => p,                                   // update an existing note
+                None => return (404, "application/json".into(), json!({"error": "not found"}).to_string().into_bytes()),
+            };
+            // Write the edit. This branch used to resolve the note and go
+            // straight on to re-indexing it: the file never changed, the old
+            // text was indexed again, and the endpoint answered 200 — every
+            // edit made in the console was thrown away. The console's editor
+            // saves the WHOLE file, frontmatter included; an API client sends
+            // just the new body, which keeps the note's existing frontmatter.
+            // Either way the note ends up with exactly one block.
+            let old = std::fs::read_to_string(&p).unwrap_or_default();
+            let old = old.strip_prefix('\u{feff}').unwrap_or(&old);
+            let new = if has_frontmatter(&text) {
+                format!("{text}\n")
+            } else if let Some(block) = frontmatter_block(old) {
+                format!("{block}\n{text}\n")
+            } else {
+                format!("{text}\n")
+            };
+            if write_atomic(&p, &new).is_err() {
+                return (500, "application/json".into(),
+                        json!({"error": "cannot write memory file"}).to_string().into_bytes());
+            }
+            p
+        }
         None => {
             let title = body.get("title").and_then(|v| v.as_str())
                 .map(|t| t.chars().take(80).collect::<String>())
@@ -1008,3 +1073,92 @@ const DEMO_NOTES: &[(&str, &str)] = &[
     ("projects/aurora/retro.md", "# Retro 2026-09-18\n\n## What did not\n\nWi-Fi reconnect storms cost 120 mAh over two days. The antenna drops to -78 dBm when the balcony door is closed.\n"),
     ("notes/reading-list.md", "# Reading list\n\n## Electronics\n\nThe Art of Electronics, chapter 9 on voltage references.\n"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> ConsoleState {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "loci-console-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("memories")).unwrap();
+        ConsoleState {
+            root: root.clone(),
+            memories: root.join("memories"),
+            uploads: root.join("uploads"),
+            db: root.join("index.db"),
+            cfg: Config::default(),
+            offline: true,
+            queries: Mutex::new(VecDeque::new()),
+            audit: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn json_body(body: &[u8]) -> Value {
+        serde_json::from_slice(body).unwrap()
+    }
+
+    #[test]
+    fn saving_an_edited_memory_writes_the_edit() {
+        // The console's editor saves through `{"name": …, "text": …}`. That
+        // branch resolved the note and went straight to re-indexing it: the
+        // file never changed, the old text was indexed again, and the endpoint
+        // answered 200 — every edit was silently thrown away.
+        let st = state();
+        let (code, _, body) = memory_write(&st, json!({"text": "ORIGINAL BODY v1", "title": "note"}));
+        assert_eq!(code, 200);
+        let name = Path::new(json_body(&body)["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        let (code, _, body) = memory_write(&st, json!({"name": name, "text": "EDITED BODY v2"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+
+        let on_disk = std::fs::read_to_string(st.memories.join(&name)).unwrap();
+        assert!(on_disk.contains("EDITED BODY v2"), "{on_disk}");
+        assert!(!on_disk.contains("ORIGINAL BODY"), "{on_disk}");
+        assert!(on_disk.starts_with("---\n") && on_disk.contains("title: note"), "{on_disk}");
+        assert_eq!(on_disk.matches("\n---").count(), 1, "one frontmatter block:\n{on_disk}");
+        // the index follows the file
+        let store = Store::open(&st.db).unwrap();
+        let indexed: Vec<String> = store.all_texts().unwrap().into_iter().map(|(_, t)| t).collect();
+        assert!(indexed.iter().any(|t| t.contains("EDITED BODY v2")), "{indexed:?}");
+        assert!(indexed.iter().all(|t| !t.contains("ORIGINAL BODY")), "{indexed:?}");
+    }
+
+    #[test]
+    fn a_whole_document_save_keeps_its_own_frontmatter_once() {
+        // The editor loads and saves the WHOLE file, frontmatter included
+        let st = state();
+        let (code, _, body) = memory_write(&st, json!({"text": "first body", "title": "note"}));
+        assert_eq!(code, 200);
+        let name = Path::new(json_body(&body)["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let whole = "---\ntitle: renamed\n---\n# renamed\n\nsecond body\n";
+        let (code, _, _) = memory_write(&st, json!({"name": name, "text": whole}));
+        assert_eq!(code, 200);
+
+        let on_disk = std::fs::read_to_string(st.memories.join(&name)).unwrap();
+        assert!(on_disk.contains("second body") && !on_disk.contains("first body"), "{on_disk}");
+        assert_eq!(on_disk.matches("\n---").count(), 1, "{on_disk}");
+        assert!(on_disk.contains("title: renamed"), "{on_disk}");
+    }
+
+    #[test]
+    fn editing_a_memory_that_does_not_exist_is_a_404() {
+        let st = state();
+        let (code, _, _) = memory_write(&st, json!({"name": "nope.md", "text": "x"}));
+        assert_eq!(code, 404);
+    }
+}
