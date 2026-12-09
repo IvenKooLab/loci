@@ -163,12 +163,16 @@ impl<'a> Retriever<'a> {
     }
 
     pub fn search(&mut self, query: &str, filters: &Filters, k: Option<usize>) -> Result<Vec<Hit>> {
-        let limit = k.unwrap_or(self.cfg.top_k);
+        // A host may send any integer for k — u64::MAX has reached this line.
+        // More hits than chunks cannot be returned, so k is bounded by the
+        // store first: `limit * fetch_factor` overflowed on it, and the panic
+        // took the whole MCP process down instead of answering the request.
+        let limit = k.unwrap_or(self.cfg.top_k).min(self.store.count()?);
         if query.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
         let fetch = if self.cfg.hybrid || self.cfg.lexical_only || !filters.is_empty() {
-            (limit * self.cfg.fetch_factor).max(1)
+            limit.saturating_mul(self.cfg.fetch_factor).max(1)
         } else {
             limit.max(1)
         };
@@ -331,6 +335,32 @@ mod tests {
         assert!(!hits.is_empty());
         assert!(hits[0].source.contains("decisions"));
         assert_eq!(hits[0].section, "S");
+    }
+
+    #[test]
+    fn a_huge_k_returns_every_hit_instead_of_panicking() {
+        // `brain_search` with `k: u64::MAX` reached `limit * fetch_factor`,
+        // overflowed, and the panic ended the MCP process: no answer to that
+        // request and a dead pipe for every later one.
+        let (store, emb) = seeded();
+        let mut r = Retriever::new(&store, &emb, RetrievalConfig::default());
+        let hits = r.search("humidity", &Filters::default(), Some(usize::MAX)).unwrap();
+        assert_eq!(hits.len(), 3);                       // the whole corpus, once each
+        let mut ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), hits.len());
+
+        // keyword-only ranks by BM25, so only the note that has the word is a
+        // hit — but it is answered, not a panic
+        let mut r = Retriever::new(
+            &store,
+            &emb,
+            RetrievalConfig { lexical_only: true, ..Default::default() },
+        );
+        let hits = r.search("humidity", &Filters::default(), Some(usize::MAX)).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].source.contains("decisions"));
     }
 
     #[test]
