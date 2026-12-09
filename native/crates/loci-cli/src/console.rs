@@ -676,12 +676,7 @@ fn file_mtime_str(p: &Path) -> String {
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| {
-            let secs = d.as_secs();
-            format!("{:04}-{:02}-{:02} {:02}:{:02}",
-                    1970 + secs / 31_536_000, (secs / 2_592_000) % 12 + 1,
-                    (secs / 86_400) % 30 + 1, (secs / 3600) % 24, (secs / 60) % 60)
-        })
+        .map(|d| stamp(d.as_secs() as i64))
         .unwrap_or_else(|| "—".into())
 }
 
@@ -805,10 +800,8 @@ fn remember_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     }
 }
 
-/// Civil date and time-of-day from the system clock, no chrono dependency.
-fn now_datetime() -> (i64, u32, u32, u32, u32, u32) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+/// Civil date and time (UTC) of a Unix timestamp, no chrono dependency.
+fn civil_from_unix(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     // Howard Hinnant's civil-from-days
@@ -823,6 +816,26 @@ fn now_datetime() -> (i64, u32, u32, u32, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = if m <= 2 { y + 1 } else { y };
     (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
+}
+
+/// `YYYY-MM-DD HH:MM` (UTC) — the form every other note's `created:` line
+/// and the console's mtimes take. The mtime column used to divide by 30-day
+/// months and 365-day years: a note written on 2026-12-09 showed as 2026-10-07.
+fn stamp(secs: i64) -> String {
+    let (y, mo, d, h, mi, _) = civil_from_unix(secs);
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}")
+}
+
+/// Civil date and time-of-day from the system clock, no chrono dependency.
+fn now_datetime() -> (i64, u32, u32, u32, u32, u32) {
+    civil_from_unix(unix_now())
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 /// Does `text` open with its own frontmatter block — `---`, then a closing
@@ -914,7 +927,7 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
                 path = state.memories.join(format!("{ts}-{}-{n}.md", slugify(&title)));
                 n += 1;
             }
-            let iso = now_str();
+            let iso = stamp(unix_now());       // `created:` carries the date, like every other note
             let front = format!("---\ntags: [memory]\ncreated: {iso}\ntitle: {title}\n---\n");
             std::fs::write(&path, format!("{front}# {title}\n\n{text}\n")).ok();
             path
@@ -1160,5 +1173,46 @@ mod tests {
         let st = state();
         let (code, _, _) = memory_write(&st, json!({"name": "nope.md", "text": "x"}));
         assert_eq!(code, 404);
+    }
+
+    #[test]
+    fn mtimes_are_calendar_dates() {
+        // 365-day years made of 30-day months: a note written on 2026-12-09
+        // was listed in the Memories tab as 2026-10-07.
+        let st = state();
+        let p = st.memories.join("note.md");
+        std::fs::write(&p, "x").unwrap();
+        let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+        // 2026-12-09 01:37:00 UTC
+        f.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_796_780_220)).unwrap();
+        drop(f);
+        assert_eq!(file_mtime_str(&p), "2026-12-09 01:37");
+
+        // across a year end, and around a leap day
+        assert_eq!(stamp(1_767_225_599), "2025-12-31 23:59");      // one second before 2026
+        assert_eq!(stamp(1_772_236_800), "2026-02-28 00:00");
+        assert_eq!(stamp(1_772_323_200), "2026-03-01 00:00");      // no Feb 29 in 2026
+        assert_eq!(stamp(1_709_164_800), "2024-02-29 00:00");      // but in 2024
+        assert_eq!(stamp(1_709_251_200), "2024-03-01 00:00");
+    }
+
+    #[test]
+    fn a_new_memory_note_carries_a_full_creation_date() {
+        // `created: 01:37` — a time of day with no date, in a field every
+        // other note writes as `2026-12-09 09:37`
+        let st = state();
+        let (code, _, body) = memory_write(&st, json!({"text": "body", "title": "note"}));
+        assert_eq!(code, 200);
+        let path = PathBuf::from(json_body(&body)["path"].as_str().unwrap());
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        let created = on_disk.lines().find_map(|l| l.strip_prefix("created: ")).unwrap();
+        let well_formed = created.len() == 16
+            && created.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'-',
+                10 => b == b' ',
+                13 => b == b':',
+                _ => b.is_ascii_digit(),
+            });
+        assert!(well_formed, "{created:?} in:\n{on_disk}");
     }
 }
