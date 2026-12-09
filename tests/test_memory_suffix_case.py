@@ -40,6 +40,20 @@ def _handler_for(tmp_path):
     return _make_handler(brain, cfg, _auth_table(cfg), Audit()), cfg
 
 
+def _volume_folds_case(folder) -> bool:
+    """Does this volume treat two names that differ only by case as one file?
+    Ask it rather than guess from the platform: Windows and a default macOS
+    install do, Linux does not — and so does not a case-sensitive APFS
+    volume, which macOS runs on as well."""
+    a, b = folder / "case-probe.md", folder / "CASE-PROBE.md"
+    a.write_text("a", encoding="utf-8")
+    b.write_text("b", encoding="utf-8")           # the same file, where case folds
+    folds = a.read_text(encoding="utf-8") == "b"
+    a.unlink(missing_ok=True)
+    b.unlink(missing_ok=True)
+    return folds
+
+
 def test_safe_memory_folds_suffix(tmp_path):
     handler, _ = _handler_for(tmp_path)
     (tmp_path / "UPPER.MD").write_text("---\ntitle: Upper\n---\nbody", encoding="utf-8")
@@ -48,8 +62,7 @@ def test_safe_memory_folds_suffix(tmp_path):
     # "same file, any casing" holds on case-insensitive volumes only. On
     # Linux ext4 UPPER.MD and UPPER.md are different files and UPPER.md does
     # not exist — answering None there is correct, not the bug being fixed.
-    import sys as _sys
-    if _sys.platform in ("win32", "darwin"):
+    if _volume_folds_case(tmp_path):
         assert handler._safe_memory(None, "UPPER.md") is not None
     else:
         assert handler._safe_memory(None, "UPPER.md") is None
