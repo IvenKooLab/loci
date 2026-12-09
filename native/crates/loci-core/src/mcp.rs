@@ -290,7 +290,15 @@ impl McpServer {
     fn get_prompt(&self, params: &Value) -> Result<Value, (i64, String)> {
         let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
-        let topic = args.get("topic").and_then(|v| v.as_str()).unwrap_or("this topic");
+        let topic = args.get("topic").and_then(|v| v.as_str()).unwrap_or("");
+        if !matches!(name, "brain-briefing" | "contradiction-check") {
+            return Err((-32602, format!("unknown prompt: {name}")));
+        }
+        // prompts/list declares `topic` required; a get without it used to
+        // render the prompt about "this topic" without saying so
+        if topic.trim().is_empty() {
+            return Err((-32602, "missing required argument(s): topic".into()));
+        }
         let template = match name {
             "brain-briefing" => format!(
                 "Search my knowledge base thoroughly for everything about {topic}. \
@@ -304,7 +312,7 @@ impl McpServer {
                  important aspects with no coverage at all. Report each finding with \
                  its sources."
             ),
-            other => return Err((-32602, format!("unknown prompt: {other}"))),
+            _ => unreachable!("checked above"),
         };
         Ok(json!({
             "description": name,
@@ -720,5 +728,20 @@ mod tests {
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].contains("-32700"), "{text}");
         assert!(lines[1].contains("\"id\":1") && lines[1].contains("result"), "{text}");
+    }
+
+    #[test]
+    fn prompts_get_requires_its_topic() {
+        // prompts/list declares `topic` required, but a get without it
+        // silently rendered the prompt about "this topic".
+        let mut s = server();
+        for arguments in [json!({}), json!({"topic": "  "})] {
+            let r = call(&mut s, json!({
+                "jsonrpc": "2.0", "id": 1, "method": "prompts/get",
+                "params": {"name": "brain-briefing", "arguments": arguments}
+            }));
+            assert_eq!(r["error"]["code"], -32602, "{arguments}");
+            assert!(r["error"]["message"].as_str().unwrap().contains("topic"));
+        }
     }
 }
