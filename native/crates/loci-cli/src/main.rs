@@ -121,7 +121,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
     match cli.cmd {
         Cmd::Ingest { force } => {
-            let problems = cfg.validate();
+            // --offline embeds with the local hash embedder and makes no
+            // request: there is no endpoint to need a key for. It demanded
+            // one all the same, and the offline tour could not start.
+            let problems: Vec<String> = cfg.validate()
+                .into_iter()
+                .filter(|problem| !(cli.offline && problem.starts_with("embed.api_key")))
+                .collect();
             if !problems.is_empty() {
                 anyhow::bail!("missing configuration:\n  {}", problems.join("\n  "));
             }

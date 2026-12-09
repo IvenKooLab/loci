@@ -16,18 +16,30 @@ fn scratch(what: &str) -> PathBuf {
     dir
 }
 
-/// `loci …` with its config and index inside `dir`; stdout and stderr together.
-fn loci(dir: &Path, args: &[&str]) -> (bool, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_loci"))
-        .arg("--config").arg(dir.join("config.toml"))
-        .arg("--db").arg(dir.join("index.db"))
-        .args(args)
-        .output()
-        .unwrap();
+/// `loci` started in `cwd` with the environment a user would have: `HOME`
+/// is `home`, and `LOCI_HOME` is `loci_home` or unset. Stdout and stderr
+/// together.
+fn loci_from(cwd: &Path, home: &Path, loci_home: Option<&Path>, args: &[&str]) -> (bool, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_loci"));
+    cmd.current_dir(cwd).env("HOME", home).args(args);
+    match loci_home {
+        Some(home) => cmd.env("LOCI_HOME", home),
+        None => cmd.env_remove("LOCI_HOME"),
+    };
+    let out = cmd.output().unwrap();
     let text = format!("{}{}",
                        String::from_utf8_lossy(&out.stdout),
                        String::from_utf8_lossy(&out.stderr));
     (out.status.success(), text)
+}
+
+/// `loci …` with its config and index inside `dir`, started there.
+fn loci(dir: &Path, args: &[&str]) -> (bool, String) {
+    let mut all = vec![
+        "--config", "config.toml", "--db", "index.db",
+    ];
+    all.extend(args);
+    loci_from(dir, dir, None, &all)
 }
 
 #[test]
@@ -81,4 +93,27 @@ fn search_does_not_embed_with_another_model_than_the_index() {
     let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
     assert!(ok, "{text}");
     assert!(text.contains("a.md"), "{text}");
+}
+
+#[test]
+fn offline_ingest_needs_no_embedding_key() {
+    // --offline is "run without any network: deterministic hash embedder".
+    // `loci ingest --offline` demanded an embedding key all the same, so
+    // the offline tour of the pipeline could not even start.
+    let dir = scratch("offline");
+    std::fs::write(dir.join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n", dir.to_string_lossy())).unwrap();
+
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("1 added"), "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("a.md"), "{text}");
+
+    // online it is still the first thing a user hits, and it says so
+    let (ok, text) = loci(&dir, &["ingest"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("embed.api_key"), "{text}");
 }
