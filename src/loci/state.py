@@ -140,19 +140,38 @@ def _same_file(a: Path, b: Path) -> bool:
         return False
 
 
+def _only_other_spelling(wanted: Path, directory: bool) -> Path | None:
+    """The one entry beside `wanted` whose name differs only by case — or None.
+
+    A case-insensitive volume holds at most one spelling of a name, so a
+    single match under another name IS `wanted` (a legacy name nothing ever
+    renamed). A case-SENSITIVE volume can hold several — the legacy file
+    next to the one just written — and which of them is the record is then
+    not this function's call. It used to take the first match: on Linux the
+    legacy `Order-42.json` was renamed over the `order-42.json` a save had
+    just written, and the new value was gone before anyone read it."""
+    try:
+        is_kind = Path.is_dir if directory else Path.is_file
+        matches = [e for e in wanted.parent.iterdir()
+                   if is_kind(e) and e.name.casefold() == wanted.name.casefold()]
+    except OSError:
+        return None                                   # unreadable: nothing to fold
+    if len(matches) == 1 and matches[0].name != wanted.name:
+        return matches[0]
+    return None
+
+
 def _fold_dir_name(wanted: Path) -> None:
     """Spell the type directory on disk the way keys are spelled now.
 
     On a case-insensitive volume an existing `Task/` is the same directory
     as `task/`, so nothing ever renamed it and listings kept showing the
     old spelling."""
-    try:
-        actual = next((d for d in wanted.parent.iterdir()
-                       if d.is_dir() and d.name.casefold() == wanted.name.casefold()), None)
-        if actual is not None and actual.name != wanted.name:
+    if (actual := _only_other_spelling(wanted, directory=True)) is not None:
+        try:
             os.rename(actual, wanted)
-    except OSError:
-        pass                                   # cosmetic: never fail a save over it
+        except OSError:
+            pass                                   # cosmetic: never fail a save over it
 
 
 def _fold_file_name(wanted: Path) -> None:
@@ -164,14 +183,11 @@ def _fold_file_name(wanted: Path) -> None:
     keeps its old on-disk name, and the stale-cleanup below rightly refuses
     to delete it (same file) — so the record stayed under the legacy
     spelling forever, which is what the listing kept showing."""
-    try:
-        actual = next((f for f in wanted.parent.iterdir()
-                       if f.is_file() and f.name.casefold() == wanted.name.casefold()),
-                      None)
-        if actual is not None and actual.name != wanted.name:
+    if (actual := _only_other_spelling(wanted, directory=False)) is not None:
+        try:
             os.rename(actual, wanted)
-    except OSError:
-        pass                                   # cosmetic: never fail a save over it
+        except OSError:
+            pass                                   # cosmetic: never fail a save over it
 
 
 def save(cfg, type_: str, key: str, data) -> str:

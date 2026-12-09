@@ -165,6 +165,40 @@ def test_the_newest_spelling_is_the_record_whatever_its_case(tmp_path):
     assert state._newest([b, a], prefer=a) == a
 
 
+def test_two_spellings_beside_each_other_are_never_renamed_over_the_record(tmp_path, monkeypatch):
+    """The fold may adopt a legacy name only where that name IS the record —
+    a case-insensitive volume, one file. Where the legacy file and the one
+    just written sit side by side (every case-sensitive volume: Linux, the
+    CI runner), "the first match" was `Order-42.json`, and renaming it onto
+    the `order-42.json` a save had just written threw the new value away:
+    save answered with a path, and the next get read the old record.
+    Driven through the directory listing, so it holds on every volume."""
+    from pathlib import Path
+    renamed = []
+    monkeypatch.setattr(state.os, "rename", lambda a, b: renamed.append((a, b)))
+
+    folder = tmp_path / "task"
+    folder.mkdir()
+    new, legacy = folder / "order-42.json", folder / "Order-42.json"
+    new.write_text("new", encoding="utf-8")
+    legacy.write_text("old", encoding="utf-8")     # the same file on a case-insensitive volume
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter([legacy, new]))
+    state._fold_file_name(new)
+    assert renamed == []
+    if not state._same_file(legacy, new):          # real neighbours: the new record is intact
+        assert new.read_text(encoding="utf-8") == "new"
+
+    renamed.clear()
+    home = tmp_path / "state"
+    home.mkdir()
+    lower, upper = home / "task", home / "Task"
+    lower.mkdir()
+    upper.mkdir(exist_ok=True)                      # the same directory on a case-insensitive volume
+    monkeypatch.setattr(Path, "iterdir", lambda self: iter([upper, lower]))
+    state._fold_dir_name(lower)
+    assert renamed == []
+
+
 def test_delete_removes_every_spelling_of_the_key(tmp_path):
     import os
     cfg = Cfg(tmp_path)
