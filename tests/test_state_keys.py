@@ -199,6 +199,34 @@ def test_two_spellings_beside_each_other_are_never_renamed_over_the_record(tmp_p
     assert renamed == []
 
 
+def test_the_cleanup_never_deletes_the_record_a_concurrent_writer_just_replaced(
+        tmp_path, monkeypatch):
+    """os.path.samefile stats each side separately. When another writer
+    replaces the record between those two stats the inodes differ, it answers
+    "not the same file" — and the save's stale cleanup unlinked its own
+    record: on the Linux CI runner eight threads saved one key 80 times
+    without an error and the next get answered None. The decision is made on
+    one directory listing now."""
+    import os
+    from pathlib import Path
+    cfg = Cfg(tmp_path)
+
+    def racing_samefile(a, b):
+        s1 = os.stat(a)                              # first stat…
+        other = Path(b).with_suffix(".other")        # …another writer replaces it…
+        other.write_text('{"v": "other writer"}', encoding="utf-8")
+        os.replace(other, b)
+        s2 = os.stat(b)                              # …before the second: another inode
+        return (s1.st_ino, s1.st_dev) == (s2.st_ino, s2.st_dev)
+
+    monkeypatch.setattr(os.path, "samefile", racing_samefile)
+
+    state.save(cfg, "task", "8f3c", {"v": "mine"})
+
+    # intact, whichever writer landed last — never gone
+    assert state.get(cfg, "task", "8f3c") in ({"v": "mine"}, {"v": "other writer"})
+
+
 def test_delete_removes_every_spelling_of_the_key(tmp_path):
     import os
     cfg = Cfg(tmp_path)

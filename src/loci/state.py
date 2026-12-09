@@ -140,6 +140,25 @@ def _same_file(a: Path, b: Path) -> bool:
         return False
 
 
+def _stale_spellings(cfg, type_: str, key: str, path: Path) -> list[Path]:
+    """Old-named files that are NOT the record just written to `path`.
+
+    Decided on one directory listing. It used to be os.path.samefile, which
+    stats each side separately: when another writer replaced the record
+    between those two stats the inodes differed, it answered "not the same
+    file", and the cleanup unlinked the record the save had just written —
+    eight threads saving one key 80 times ended without an error and the
+    next get answered None.
+
+    Where the listing holds an entry spelled exactly like `path`, anything
+    else under this key is another file (a case-sensitive volume can keep
+    `Order-42.json` beside `order-42.json`; a truncated legacy name is
+    simply a different name). Where it does not, the old spelling IS the
+    record — one file on a case-insensitive volume — and nothing is removed."""
+    found = _legacy_files(cfg, type_, key)
+    return [f for f in found if f != path] if path in found else []
+
+
 def _only_other_spelling(wanted: Path, directory: bool) -> Path | None:
     """The one entry beside `wanted` whose name differs only by case — or None.
 
@@ -208,12 +227,11 @@ def save(cfg, type_: str, key: str, data) -> str:
     # unless that name was a truncated one: two long keys shared it, and a
     # save under one cannot prove the old file held that key's data
     if len(_slug(str(key))) < _MAX_SEGMENT:
-        for stale in _legacy_files(cfg, type_, key):
-            if not _same_file(stale, path):
-                try:
-                    stale.unlink()
-                except OSError:
-                    pass
+        for stale in _stale_spellings(cfg, type_, key, path):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
     return str(path)
 
 
