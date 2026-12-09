@@ -210,6 +210,42 @@ fn the_mcp_server_reads_its_config_from_loci_home() {
 }
 
 #[test]
+fn a_harness_root_given_as_a_bare_glob_starts_where_the_command_runs() {
+    // `paths = ["*.md"]` has no directory in front of its pattern. The split
+    // that tells the walk where to start took "." for that directory and
+    // then cut its length off the pattern as if it were one: "*.md" looked
+    // for a file named ".md" and matched nothing. A multi-byte character
+    // first ("笔记*.md") put the cut inside the character: `loci harness`
+    // panicked, and so did the MCP server on brain_harness.
+    let dir = scratch("bare-glob");
+    std::fs::write(dir.join("a.md"), "about humidity").unwrap();
+    std::fs::write(dir.join("笔记1.md"), "多字节文件名的笔记").unwrap();
+    std::fs::write(dir.join("b.txt"), "not a note").unwrap();
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/deep.md"), "deeper").unwrap();
+    let files_for = |paths: &str| {
+        std::fs::write(
+            dir.join("config.toml"),
+            format!("[[harness]]\nname = \"mine\"\npaths = [{paths}]\n"),
+        )
+        .unwrap();
+        let (ok, text) = loci(&dir, &["harness", "--json"]);
+        assert!(ok, "{paths} panicked or failed:\n{text}");
+        text
+    };
+
+    let text = files_for("\"笔记*.md\"");
+    assert!(text.contains("\"files\": 1"), "笔记*.md:\n{text}");
+
+    let text = files_for("\"*.md\"");
+    assert!(text.contains("\"files\": 2"), "*.md:\n{text}");
+
+    // `**` is every depth, as it is for a root with a directory in front
+    let text = files_for("\"**/*.md\"");
+    assert!(text.contains("\"files\": 3"), "**/*.md:\n{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —

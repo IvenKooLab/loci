@@ -355,24 +355,39 @@ fn walk(dir: &Path, parts: &[&str], out: &mut BTreeSet<PathBuf>) {
     }
 }
 
+/// A glob root, split into the directory the walk starts from and the
+/// pattern it walks there: `~/vault/**/*.md` → (`~/vault`, `**/*.md`).
+///
+/// The pattern is everything from the first wildcard on, and the directory
+/// is what stands before it up to the last slash. With no slash there —
+/// `*.md`, `笔记*.md` — there is no directory: the walk starts where the
+/// command runs and the pattern is the whole root. It used to start in "."
+/// all the same and cut the length of that off the pattern, so `*.md`
+/// looked for a file named `.md`, and a multi-byte character first put the
+/// cut inside it. A pattern straight in the root directory, `/*.md`, starts
+/// in `/`: the directory before it is that slash, not nothing.
+fn split_glob(root: &str) -> (PathBuf, &str) {
+    let cut = root
+        .char_indices()
+        .find(|(_, c)| matches!(c, '*' | '?' | '['))
+        .map(|(i, _)| i)
+        .unwrap_or(root.len());
+    let head = &root[..cut];
+    match head.rfind('/') {
+        Some(0) => (PathBuf::from("/"), &root[1..]),
+        Some(i) => (PathBuf::from(&head[..i]), &root[i + 1..]),
+        None => (PathBuf::from("."), root),
+    }
+}
+
 /// Every markdown file this harness owns.
 pub fn memory_files(h: &Harness) -> Vec<PathBuf> {
     let mut files: BTreeSet<PathBuf> = BTreeSet::new();
     for root in &h.roots {
         if is_glob(root) {
             // split "base" from the pattern so glob_files can walk it
-            let cut = root
-                .char_indices()
-                .find(|(_, c)| matches!(c, '*' | '?' | '['))
-                .map(|(i, _)| i)
-                .unwrap_or(root.len());
-            let head = &root[..cut];
-            let base = match head.rfind('/') {
-                Some(i) => &head[..i],
-                None => ".",
-            };
-            let pattern = &root[base.len()..].trim_start_matches('/');
-            for p in glob_files(Path::new(base), pattern) {
+            let (base, pattern) = split_glob(root);
+            for p in glob_files(&base, pattern) {
                 if p.is_file() {
                     files.insert(p);
                 }
@@ -634,6 +649,28 @@ mod tests {
     fn root_prefix_strips_the_wildcard() {
         assert_eq!(root_prefix("/v/**/*.md"), "/v");
         assert_eq!(root_prefix("/plain"), "/plain");
+    }
+
+    #[test]
+    fn a_glob_root_is_split_where_the_walk_starts() {
+        let split = |root: &str| {
+            let (base, pattern) = split_glob(root);
+            (base.to_string_lossy().to_string(), pattern.to_string())
+        };
+        assert_eq!(split("~/vault/**/*.md"), ("~/vault".into(), "**/*.md".into()));
+        assert_eq!(split("~/vault/*.md"), ("~/vault".into(), "*.md".into()));
+        assert_eq!(split("notes/**/*.md"), ("notes".into(), "**/*.md".into()));
+        assert_eq!(split("~/notes/**"), ("~/notes".into(), "**".into()));
+        // a directory with a multi-byte name
+        assert_eq!(split("~/笔记/*.md"), ("~/笔记".into(), "*.md".into()));
+        // no directory in front of the pattern: start where we stand
+        assert_eq!(split("*.md"), (".".into(), "*.md".into()));
+        assert_eq!(split("**/*.md"), (".".into(), "**/*.md".into()));
+        assert_eq!(split("笔记*.md"), (".".into(), "笔记*.md".into()));
+        // a pattern straight in the root directory starts there: "/" is a
+        // directory, not nothing
+        assert_eq!(split("/notes/*.md"), ("/notes".into(), "*.md".into()));
+        assert_eq!(split("/*.md"), ("/".into(), "*.md".into()));
     }
 
     #[test]
