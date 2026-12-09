@@ -1012,7 +1012,8 @@ fn upload(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         Ok(chunks) => {
             state.log_audit("upload", &format!("{name} ({chunks} chunks)"));
             (200, "application/json".into(), json!({
-                "file": dest.file_name().map(|s| s.to_string_lossy().to_string().into_bytes()).unwrap_or_default(),
+                // the name as text — as bytes it went out as [117,112,45,…]
+                "file": dest.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                 "path": dest.display().to_string(), "chunks": chunks, "bytes": blob.len()
             }).to_string().into_bytes())
         }
@@ -1214,5 +1215,19 @@ mod tests {
                 _ => b.is_ascii_digit(),
             });
         assert!(well_formed, "{created:?} in:\n{on_disk}");
+    }
+
+    #[test]
+    fn an_upload_answers_with_the_file_name() {
+        // `file` went out as the bytes of the name — [117,112,45,…] — and
+        // the console's Sources tab printed that array where the name goes
+        let st = state();
+        let data = base64::engine::general_purpose::STANDARD.encode("hello upload");
+        let (code, _, body) = upload(&st, json!({"name": "up-test.md", "data": data}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let v = json_body(&body);
+        assert_eq!(v["file"], json!("up-test.md"));
+        assert!(st.uploads.join("up-test.md").is_file());
+        assert_eq!(v["bytes"], 12);
     }
 }
