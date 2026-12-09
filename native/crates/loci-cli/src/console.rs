@@ -469,11 +469,22 @@ fn handle(state: &ConsoleState, stream: &mut TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The words after the status code. The number is what clients go by; these
+/// are for whoever reads the wire.
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK", 400 => "Bad Request", 401 => "Unauthorized",
+        403 => "Forbidden", 404 => "Not Found", 408 => "Request Timeout",
+        413 => "Payload Too Large", 500 => "Internal Server Error",
+        _ => "Error",
+    }
+}
+
 fn respond_bytes(stream: &mut TcpStream, status: u16, ctype: &str,
                  body: &[u8]) -> std::io::Result<()> {
-    let reason = if status == 200 { "OK" } else { "Not Found" };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: max-age=300\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: max-age=300\r\nConnection: close\r\n\r\n",
+        reason(status),
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -493,14 +504,9 @@ fn mime_for(name: &str) -> &'static str {
 }
 
 fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) -> std::io::Result<()> {
-    let reason = match status {
-        200 => "OK", 400 => "Bad Request", 401 => "Unauthorized",
-        403 => "Forbidden", 404 => "Not Found", 408 => "Request Timeout",
-        413 => "Payload Too Large",
-        _ => "Error",
-    };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        reason(status),
         body.len()
     );
     stream.write_all(head.as_bytes())?;
@@ -1627,6 +1633,25 @@ mod tests {
         }
         let names = memory_files(&st);
         assert_eq!(names.len(), 16, "{names:?}");
+    }
+
+    // ---- the wire format ----
+
+    #[test]
+    fn the_status_line_names_the_status() {
+        // Every answer but 200 went out of `route` as "Not Found":
+        // `HTTP/1.1 400 Not Found`, `HTTP/1.1 500 Not Found`. The number is
+        // what clients go by; the words are for whoever reads the wire.
+        let st = state();
+        let (status, out) = request(&st, &req("POST", "/memory", Some("127.0.0.1"), None, r#"{"text":"  "}"#));
+        assert_eq!(status, 400, "{out}");
+        assert!(out.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{out}");
+        let (status, out) = request(&st, &req("GET", "/no-such-route", Some("127.0.0.1"), None, ""));
+        assert_eq!(status, 404, "{out}");
+        assert!(out.starts_with("HTTP/1.1 404 Not Found\r\n"), "{out}");
+        let (status, out) = request(&st, &req("GET", "/health", Some("127.0.0.1"), None, ""));
+        assert_eq!(status, 200, "{out}");
+        assert!(out.starts_with("HTTP/1.1 200 OK\r\n"), "{out}");
     }
 
     // ---- a peer that stops talking ----
