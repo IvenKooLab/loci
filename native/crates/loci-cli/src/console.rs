@@ -393,7 +393,10 @@ fn urldecode(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                // the two bytes after '%', read as bytes: `&s[i + 1..i + 3]`
+                // cut a multi-byte character in the middle when they start one
+                let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
                     out.push(v);
                     i += 3;
                     continue;
@@ -1432,5 +1435,28 @@ mod tests {
         let (status, _) = request(&st, &req("GET", "/memories", None, None, "")
             .replace("HTTP/1.1", "HTTP/1.1\r\nHOST: evil.example"));
         assert_eq!(status, 403);
+    }
+
+    // ---- query-string decoding ----
+
+    #[test]
+    fn a_percent_escape_in_front_of_a_multibyte_character_does_not_panic() {
+        // The two bytes after '%' were taken as `&s[i + 1..i + 3]`. When
+        // they are the start of a 3-byte character that cut is not on a char
+        // boundary: the request thread panicked and the client got no
+        // response at all — `GET /memories?name=%€` was enough.
+        assert_eq!(urldecode("%€"), "%€");
+        assert_eq!(urldecode("%💰x"), "%💰x");
+        assert_eq!(urldecode("100%"), "100%");
+        assert_eq!(urldecode("x%2"), "x%2");
+        assert_eq!(urldecode("a%2Fb%2fc+%C3%A9"), "a/b/c é");
+        assert_eq!(urldecode("%zz%2"), "%zz%2");
+    }
+
+    #[test]
+    fn such_a_request_is_answered_like_any_other() {
+        let st = state();
+        let (status, out) = request(&st, "GET /memories?name=%€ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        assert_eq!(status, 200, "{out}");
     }
 }
