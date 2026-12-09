@@ -920,7 +920,11 @@ def main() -> None:
     elif args.cmd == "bench":
         cmd_bench(cfg, args.cases, k=args.k, tokenizer=args.tokenizer)
     elif args.cmd == "wiki":
-        cmd_wiki_suggest(cfg) if getattr(args, "suggest", False) else cmd_wiki(cfg, args.topic, k=args.k)
+        if getattr(args, "suggest", False):
+            cmd_wiki_suggest(cfg)              # lexical over the store: no keys needed
+        else:
+            cfg.validate()                     # reaches embed and llm, like search/ask
+            cmd_wiki(cfg, args.topic, k=args.k)
     elif args.cmd == "watch":
         cfg.validate()
         cmd_watch(cfg)

@@ -7,6 +7,8 @@ array") with a stack. Both are usage questions; usage gets one line.
 """
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from conftest import make_cfg
@@ -42,3 +44,34 @@ def test_a_real_record_still_saves(tmp_path):
     cfg.state["path"] = str(tmp_path / "state")
     cli.cmd_state(cfg, "save", "task", "k", '{"ok": true}')
     assert state.get(cfg, "task", "k") == {"ok": True}
+
+
+def _unconfigured(tmp_path, monkeypatch, argv):
+    home = tmp_path / "home"
+    home.mkdir()                              # no config.toml, no keys
+    monkeypatch.setenv("LOCI_HOME", str(home))
+    monkeypatch.setattr(sys, "argv", ["loci"] + argv)
+
+
+def test_wiki_on_an_unconfigured_instance_says_what_is_missing(tmp_path, monkeypatch):
+    """`loci wiki <topic>` with no keys answered a screen of
+    `openai.OpenAIError: Missing credentials` — search and ask, which reach
+    the same two endpoints, print the Missing configuration block."""
+    _unconfigured(tmp_path, monkeypatch, ["wiki", "humidity sensor"])
+    monkeypatch.setattr(cli, "build", lambda cfg: (_ for _ in ()).throw(
+        AssertionError("must exit before build")))
+
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+
+    text = str(stop.value)
+    assert "Missing configuration" in text
+    assert "llm.api_key" in text and "embed.api_key" in text
+
+
+def test_wiki_suggest_needs_no_keys(tmp_path, monkeypatch):
+    """--suggest is lexical over the store: it must keep working where the
+    page generator cannot."""
+    _unconfigured(tmp_path, monkeypatch, ["wiki", "--suggest"])
+    cli.main()                                 # no SystemExit at all
+    assert (tmp_path / "home" / "chroma_db").is_dir()
