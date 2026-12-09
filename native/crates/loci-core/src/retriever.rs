@@ -249,7 +249,9 @@ impl<'a> Retriever<'a> {
                     }
                 }
                 // a literal match outside the fused candidates is a channel of
-                // its own; it must be able to surface, so give it an entry
+                // its own; it must be able to surface, so give it an entry —
+                // and its chunk, which no ranking loaded: the look-up below
+                // goes by chunk, and skipped every such entry
                 let known: std::collections::HashSet<String> =
                     fused.iter().map(|(id, _)| id.clone()).collect();
                 let extra: Vec<(String, f64)> = boost
@@ -257,6 +259,14 @@ impl<'a> Retriever<'a> {
                     .filter(|(id, _)| !known.contains(*id))
                     .map(|(id, b)| (id.clone(), *b))
                     .collect();
+                let unloaded: Vec<String> = extra
+                    .iter()
+                    .filter(|(id, _)| !by_id.contains_key(id))
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for chunk in self.store.get_many(&unloaded)? {
+                    by_id.insert(chunk.id.clone(), chunk);
+                }
                 fused.extend(extra);
                 fused.sort_by(|a, b| {
                     b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)
@@ -484,5 +494,51 @@ mod tests {
         let hyphen = r.search("user-id", &Filters::default(), Some(3)).unwrap();
         assert_eq!(hyphen[0].source, "/c.md", "got {:?}",
                    hyphen.iter().map(|h| &h.source).collect::<Vec<_>>());
+    }
+
+    /// A symbol named once in a long note, against six short notes that are
+    /// all about the rest of the question: the semantic ranking is right to
+    /// favour the short ones, and the exact-literal channel is the note's only
+    /// way in.
+    #[test]
+    fn a_literal_match_outside_the_candidates_still_surfaces() {
+        use crate::store::SourceWrite;
+        let dir = std::env::temp_dir().join(format!("loci-buried-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(dir.join("index.db")).unwrap();
+        let emb = HashEmbedder::default();
+        let filler: String = "the quarterly report covers regional budgets staffing and timelines for the rollout ".repeat(14);
+        let mut docs: Vec<(String, String)> = (0..6)
+            .map(|i| (format!("/short-{i}.md"),
+                      format!("configure the kubernetes sidecar proxy, variant {i}: injection and ports")))
+            .collect();
+        docs.push(("/buried.md".to_string(), format!("{filler} the user_id column {filler}")));
+        for (src, text) in &docs {
+            // one chunk a note, whatever its length: the comparison is between notes
+            let pairs: Vec<(String, String)> = vec![(text.clone(), String::new())];
+            let vectors = emb.embed(&pairs.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>()).unwrap();
+            store.upsert_source(&SourceWrite {
+                source: src, file_hash: "h", mtime: 0.0, tags: "",
+                chunks: &pairs,
+                chashes: &pairs.iter().map(|(t, _)| crate::loader::chunk_hash(t)).collect::<Vec<_>>(),
+                vectors: &vectors,
+                links: &[],
+            }).unwrap();
+        }
+        // vector-only keeps one candidate for k = 1: the top semantic hit, a
+        // short note. The long note is in no ranking's candidates, and the
+        // literal channel is its only way in.
+        let mut r = Retriever::new(&store, &emb, RetrievalConfig { hybrid: false, ..Default::default() });
+        let hits = r.search("configure the kubernetes sidecar proxy for user_id",
+                            &Filters::default(), Some(1)).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].source, "/buried.md",
+                   "the only note that names user_id: {:?}", hits.iter().map(|h| &h.source).collect::<Vec<_>>());
+
+        // hybrid: BM25 finds a rare word on its own, whatever its length
+        let mut r = Retriever::new(&store, &emb, RetrievalConfig::default());
+        let hits = r.search("configure the kubernetes sidecar proxy for user_id",
+                            &Filters::default(), Some(1)).unwrap();
+        assert_eq!(hits[0].source, "/buried.md");
     }
 }
