@@ -232,6 +232,14 @@ actions are audited to the service log and to `GET /audit`. The console binds
 to 127.0.0.1 like the API — reach it from other devices through an SSH tunnel
 or a TLS reverse proxy. The UI toggles 中文/EN in the header.
 
+That trust covers the console's own origin only. A request with no token has
+to be addressed to `127.0.0.1` / `localhost` / `[::1]` (its `Host`), and one
+that changes something also has to come from that same origin (its `Origin`).
+A page on some other site can therefore not make your browser write into the
+memory store, and a DNS-rebinding page cannot read it. A reverse proxy that
+rewrites `Host` needs tokens; an SSH tunnel does not, because the browser
+still talks to `127.0.0.1`.
+
 Reads are logged separately from writes, because "the agent got nothing" is a
 read-side mystery: the console's **Queries** tab (and `GET /queries`) shows the
 newest 500 searches and questions with who ran them, the hit count, the top

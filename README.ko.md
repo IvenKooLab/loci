@@ -104,7 +104,7 @@ loci serve-http
 
 **[127.0.0.1:8765/ui](http://127.0.0.1:8765/ui)**를 여세요. UI는 영어·중국어 간체 및 밝은·어두운 테마 전환을 지원하며 별도의 프런트엔드 빌드가 필요하지 않습니다.
 
-기본적으로 루프백 주소의 익명 연결에는 관리자 권한이 부여됩니다. 리버스 프록시나 SSH 터널을 사용한다면 `[http] local_admin = false`와 역할별 토큰을 설정하세요. [접근 제어 · 영어](docs/guide.en.md#web-console).
+기본적으로 루프백 주소의 익명 연결에는 관리자 권한이 부여됩니다(단, 요청이 콘솔 자신의 오리진 ― `127.0.0.1` / `localhost` / `[::1]` ― 을 향하고 쓰기는 같은 Origin에서 와야 하므로, 다른 사이트의 페이지가 브라우저를 통해 여기에 쓸 수는 없습니다). 리버스 프록시나 SSH 터널을 사용한다면 `[http] local_admin = false`와 역할별 토큰을 설정하세요. [접근 제어 · 영어](docs/guide.en.md#web-console).
 
 DeepSeek Harness에서는 [loci-dsh](https://github.com/IvenKooLab/loci-dsh)를 통해 같은 HTTP 백엔드의 검색, 질문, 기억 저장 기능을 워크벤치에서 사용할 수 있습니다.
 

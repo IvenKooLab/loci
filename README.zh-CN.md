@@ -117,7 +117,7 @@ loci serve-http
 
 打开 **[127.0.0.1:8765/ui](http://127.0.0.1:8765/ui)**，即可浏览 harness 记忆、搜索和提问、编辑共享笔记、执行索引操作并查看审计。界面支持中英文和深浅色切换，无需单独构建前端。
 
-默认情况下，本机回环地址的匿名连接拥有管理员权限。经反向代理或 SSH 隧道访问时，应设置 `[http] local_admin = false` 并配置角色令牌。详见[访问控制说明](docs/guide.zh-CN.md#web-管理台)。
+默认情况下，本机回环地址的匿名连接拥有管理员权限——前提是请求发往管理台自己的来源（`127.0.0.1` / `localhost` / `[::1]`，写操作还须来自同一 Origin），因此别的网站上的页面无法借你的浏览器往这里写入。经反向代理或 SSH 隧道访问时，应设置 `[http] local_admin = false` 并配置角色令牌。详见[访问控制说明](docs/guide.zh-CN.md#web-管理台)。
 
 使用 DeepSeek Harness？[loci-dsh](https://github.com/IvenKooLab/loci-dsh) 可以通过同一 HTTP 后端，把搜索、问答和速记放进 Harness 工作台。
 

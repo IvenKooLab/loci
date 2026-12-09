@@ -64,6 +64,11 @@ path = "D:/notes"                                    # change to your directory
 # console opens with no login on your own machine — set local_admin = false
 # when serving behind a reverse proxy or SSH tunnel (tunneled traffic also
 # arrives on loopback).
+# The trust is for the console's own origin only: a request without a token
+# must be addressed to 127.0.0.1 / localhost / [::1] (its Host), and a write
+# must come from that same origin — so a page on another site cannot make
+# the browser write here. A proxy that rewrites Host therefore needs tokens;
+# an SSH tunnel does not.
 # [[auth.tokens]]
 # token = "paste-a-long-random-secret"
 # role = "admin"

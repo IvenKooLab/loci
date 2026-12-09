@@ -104,7 +104,7 @@ loci serve-http
 
 開啟 **[127.0.0.1:8765/ui](http://127.0.0.1:8765/ui)**。介面支援英文／簡體中文、淺色／深色切換，無須額外建置前端。
 
-預設信任本機回環位址的匿名連線，並授予管理員權限。透過反向代理或 SSH 通道存取時，請設定 `[http] local_admin = false` 並使用角色權杖。[存取控制說明（簡中）](docs/guide.zh-CN.md#web-管理台)。
+預設信任本機回環位址的匿名連線，並授予管理員權限（前提是請求送往管理台自己的來源：`127.0.0.1` / `localhost` / `[::1]`，寫入還須來自同一 Origin，因此其他網站的頁面無法透過你的瀏覽器寫入這裡）。透過反向代理或 SSH 通道存取時，請設定 `[http] local_admin = false` 並使用角色權杖。[存取控制說明（簡中）](docs/guide.zh-CN.md#web-管理台)。
 
 [loci-dsh](https://github.com/IvenKooLab/loci-dsh) 可透過同一 HTTP 後端，將搜尋、問答與速記加入 DeepSeek Harness 工作台。
 

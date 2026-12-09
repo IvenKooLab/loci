@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import binascii
 import errno
+import ipaddress
 import json
 import os
 import re
@@ -167,6 +168,52 @@ def allowed(entry: dict | None, level: str) -> bool:
         return False
     return ROLES.get(entry["role"], 0) >= ROLES.get(
         {"read": "viewer", "write": "editor", "admin": "admin"}[level], 99)
+
+
+def _is_loopback_host(value: str) -> bool:
+    """Does a `Host` header name this machine — `127.0.0.1`, `localhost`,
+    `::1` or `0.0.0.0`, with or without a port? (Only a name can be rebound
+    to loopback; these literals are the user's own way of saying "here".)"""
+    host = value.strip().lower()
+    if host.startswith("["):                       # [::1] or [::1]:8765
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _same_origin(origin: str, host: str) -> bool:
+    """Is an `Origin` this console's own — the `Host` it was asked by?"""
+    parts = urlsplit(origin if "://" in origin else "//" + origin)
+    return (parts.scheme in ("http", "https")
+            and parts.netloc.lower() == host.strip().lower())
+
+
+def _trusted(method: str, entry: dict | None, host: str | None, origin: str | None) -> bool:
+    """May this request go through under the loopback trust?
+
+    A loopback connection with no credentials is the local user — and, as it
+    stood, any web page the browser has open. A page on any site can POST to
+    127.0.0.1 (a `text/plain` body is a "simple" request: no preflight), and
+    a page that rebinds its hostname to 127.0.0.1 can read as well; both
+    arrive exactly like the user. So an uncredentialed request has to be
+    addressed to loopback — a rebound page sends its own name in `Host` —
+    and one that changes something has to come from this console's own
+    origin, which is what the browser's `Origin` says. A token is not
+    something a page can forge, so a request carrying one is held to neither."""
+    if entry is None or entry.get("token"):
+        return True
+    if host is not None and not _is_loopback_host(host):
+        return False
+    if origin is not None and method in ("POST", "PUT", "PATCH", "DELETE"):
+        return host is not None and _same_origin(origin, host)
+    return True
 
 
 # a single uploaded document, base64-expanded; 16 MiB is ~12 MiB of file
@@ -419,6 +466,16 @@ def _make_handler(brain, cfg, entries, audit, queries: "QueryLog | None" = None)
         def _query(self) -> dict:
             return {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
 
+        def _cross_site(self) -> bool:
+            """True when the request must be refused before any route runs."""
+            return not _trusted(self.command, self.entry,
+                                self.headers.get("Host"), self.headers.get("Origin"))
+
+        def _refuse_cross_site(self):
+            return self._json(403, {
+                "error": "forbidden: without a token the console answers only its own "
+                         "origin — open it as http://127.0.0.1 or send a token"})
+
         def _guard(self, fn):
             """Run a handler; any exception becomes a 500 JSON response instead
             of killing the connection."""
@@ -495,6 +552,8 @@ def _make_handler(brain, cfg, entries, audit, queries: "QueryLog | None" = None)
                                 ctypes.get(p.suffix, "application/octet-stream"))
                     return
                 return self._json(404, {"error": "not found"})
+            if self._cross_site():                # the shell above carries no data
+                return self._refuse_cross_site()
             if not allowed(self.entry, "read"):
                 return self._json(401, {"error": "unauthorized"})
             if route == "/health":
@@ -596,6 +655,8 @@ def _make_handler(brain, cfg, entries, audit, queries: "QueryLog | None" = None)
                 resolve_auth(entries, self.headers.get("Authorization", "")),
                 self.headers.get("Authorization", ""),
                 self.client_address[0], local_admin)
+            if self._cross_site():
+                return self._refuse_cross_site()
             route = urlsplit(self.path).path
             try:
                 length = int(self.headers.get("Content-Length", 0))
@@ -705,6 +766,8 @@ def _make_handler(brain, cfg, entries, audit, queries: "QueryLog | None" = None)
                 resolve_auth(entries, self.headers.get("Authorization", "")),
                 self.headers.get("Authorization", ""),
                 self.client_address[0], local_admin)
+            if self._cross_site():
+                return self._refuse_cross_site()
             if not allowed(self.entry, "write"):
                 return self._json(401, {"error": "unauthorized"})
             if urlsplit(self.path).path != "/memory":
