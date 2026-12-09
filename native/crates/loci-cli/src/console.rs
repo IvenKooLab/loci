@@ -131,6 +131,27 @@ impl ConsoleState {
 
 // ---- public entry -+
 
+/// The directory the console keeps its corpus in: `preferred` where a
+/// directory can be made, else whatever `fallback` comes back with — it is
+/// asked only then.
+///
+/// The desktop shell offers the executable's directory first and the
+/// application's own data directory second. Packaged, the first is read-only
+/// as often as not: an installer puts the program in Program Files, an
+/// AppImage mounts read-only, and macOS moves an app it was downloaded to
+/// onto a read-only location before launching it. The server could create
+/// nothing there, its error was dropped, and the window opened on a port
+/// nobody served.
+pub fn corpus_root(
+    preferred: PathBuf,
+    fallback: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> std::io::Result<PathBuf> {
+    match std::fs::create_dir_all(&preferred) {
+        Ok(()) => Ok(preferred),
+        Err(_) => fallback(),
+    }
+}
+
 /// Bind a port and serve the console. Kept for the CLI (`loci gui`), which
 /// owns the port from start to finish. Callers that need to know the bound
 /// port *before* the server starts (the desktop shell) must use `serve_bound`
@@ -1871,6 +1892,49 @@ mod tests {
         // abandoned connections do not pile up — http.server's own value
         assert_eq!(STALL_AFTER, Duration::from_secs(60));
         assert!(state().stall_after < Duration::from_secs(1), "the fixture must not wait a minute");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_corpus_root_that_cannot_be_made_moves_to_the_next_place() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // The desktop shell keeps its corpus beside its executable. Packaged,
+        // that is read-only as often as not: a Windows installer puts the
+        // program in Program Files, an AppImage mounts read-only, and macOS
+        // moves an app it was downloaded to onto a read-only location before
+        // launching it. The server could create nothing there; its error was
+        // dropped, and the window opened on a port nobody served.
+        let base = std::env::temp_dir().join(format!("loci-corpus-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let installed = base.join("installed").join("loci");
+        std::fs::create_dir_all(&installed).unwrap();
+        let mut perms = std::fs::metadata(&installed).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&installed, perms).unwrap();
+
+        let beside_exe = installed.join("loci-demo-notes");
+        let own_dir = base.join("app-data").join("loci-demo-notes");
+        let root = corpus_root(beside_exe.clone(), || {
+            std::fs::create_dir_all(&own_dir).map(|_| own_dir.clone())
+        })
+        .unwrap();
+
+        // put it back, whatever happened above, so the directory can go
+        let mut perms = std::fs::metadata(&installed).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&installed, perms).unwrap();
+
+        assert_eq!(root, own_dir, "the corpus moved to the application's own directory");
+        assert!(!beside_exe.exists());
+        assert!(own_dir.is_dir());
+
+        // where a directory can be made beside the executable, it is made
+        // there and the other place is not asked for
+        let wanted = base.join("portable").join("loci-demo-notes");
+        let never = || -> std::io::Result<PathBuf> { panic!("the fallback was asked for") };
+        assert_eq!(corpus_root(wanted.clone(), never).unwrap(), wanted);
+        assert!(wanted.is_dir());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
