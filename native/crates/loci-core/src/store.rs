@@ -237,6 +237,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// One source's chunk texts in reading order — the `brain://note/…`
+    /// resource. Empty when nothing under that path is indexed.
+    pub fn texts_of(&self, source: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT text FROM chunks WHERE source = ?1 ORDER BY chunk")?;
+        let rows = stmt.query_map(params![source], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Brute-force cosine. Vectors are stored L2-normalized by the embedder, so
     /// a dot product is the cosine similarity.
     pub fn vector_search(&self, query: &[f32], limit: usize) -> Result<Vec<StoredChunk>> {

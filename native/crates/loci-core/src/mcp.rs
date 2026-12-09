@@ -256,19 +256,19 @@ impl McpServer {
             }]}));
         }
         if let Some(rest) = uri.strip_prefix("brain://note/") {
+            // the path decides what is read. It used to be decoded and dropped,
+            // and every note's resource answered with the whole corpus joined
+            // together — a note that was not indexed included.
             let path = urldecode(rest);
-            let texts: Vec<String> = self
+            let texts = self
                 .store
-                .all_texts()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(_, _)| true)
-                .map(|(_, t)| t)
-                .collect();
-            let _ = &path;
-            let joined = texts.join("\n\n");
+                .texts_of(&path)
+                .map_err(|e| (-32603, format!("{e:#}")))?;
+            if texts.is_empty() {
+                return Err((-32002, format!("resource not found: {uri}")));
+            }
             return Ok(json!({"contents": [{
-                "uri": uri, "mimeType": "text/markdown", "text": joined
+                "uri": uri, "mimeType": "text/markdown", "text": texts.join("\n\n")
             }]}));
         }
         Err((-32602, format!("unknown resource: {uri}")))
@@ -606,5 +606,38 @@ mod tests {
         assert_eq!(text.lines().count(), 2);
         assert!(text.contains("\"id\":1"));
         assert!(text.contains("brain_search"));
+    }
+
+    #[test]
+    fn a_note_resource_holds_that_note_only() {
+        let mut s = server();
+        let root = std::path::PathBuf::from(&s.cfg.sources[0].path);
+        std::fs::write(root.join("alpha.md"), "# Alpha\n\nalpha body token").unwrap();
+        std::fs::write(root.join("beta.md"), "# Beta\n\nbeta body token").unwrap();
+        call(&mut s, json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "brain_ingest", "arguments": {}}
+        }));
+
+        let list = call(&mut s, json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}));
+        let uri_of = |name: &str| {
+            list["result"]["resources"].as_array().unwrap().iter()
+                .find(|r| r["name"] == name)
+                .map(|r| r["uri"].as_str().unwrap().to_string())
+                .unwrap_or_else(|| panic!("{name} is listed"))
+        };
+
+        let alpha = call(&mut s, json!({
+            "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": uri_of("alpha.md")}
+        }));
+        let text = alpha["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(text.contains("alpha body") && !text.contains("beta body"), "{text}");
+
+        // a note that is not indexed is an error — not every note there is
+        let gone = call(&mut s, json!({
+            "jsonrpc": "2.0", "id": 4, "method": "resources/read",
+            "params": {"uri": "brain://note/%2Fnowhere%2Fnope.md"}
+        }));
+        assert_eq!(gone["error"]["code"], -32002);
     }
 }
