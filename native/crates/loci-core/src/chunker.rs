@@ -189,6 +189,13 @@ fn sliding_window(text: &str, size: usize, overlap: usize) -> Vec<String> {
 
 pub fn split_markdown(text: &str, params: ChunkParams) -> Vec<Chunk> {
     let ChunkParams { size, overlap } = params;
+    // Clamped here, not only where the config is read: per-source overrides
+    // call this directly, and `overlap >= size` (or a size below 1) is a
+    // step of under one character — near-identical chunks indexed over and
+    // over (overlap=99/size=100 over 80k chars made 79,998 of them), while a
+    // size of 0 cut nothing at all and the file was never indexed.
+    let size = size.max(1);
+    let overlap = overlap.min(size / 2);
     let mut out: Vec<Chunk> = Vec::new();
 
     for (crumb, block) in blocks_with_breadcrumbs(text) {
@@ -322,5 +329,29 @@ mod tests {
     fn empty_input_yields_nothing() {
         assert!(split_markdown("", ChunkParams::default()).is_empty());
         assert!(split_markdown("   \n\n  ", ChunkParams::default()).is_empty());
+    }
+
+    #[test]
+    fn an_overlap_as_large_as_the_size_does_not_make_a_chunk_per_character() {
+        // overlap=99/size=100 is a step of one character: an 80k-char corpus
+        // became ~80k near-identical chunks — index size and embedding bill
+        // explode. And a size below 1 cut nothing: the file was never
+        // indexed, quietly. The Python chunker clamps both where it splits
+        // (per-source overrides call it directly); this one did not.
+        let text = "word ".repeat(16_000);
+        let chunks = split_markdown(&text, ChunkParams { size: 100, overlap: 99 });
+        assert!((1500..2000).contains(&chunks.len()), "{} chunks", chunks.len());
+        assert!(chunks.iter().all(|c| c.text.chars().count() <= 130));
+
+        // A size below 1 cut nothing at all — the file was never indexed. It
+        // is one character now, as in the Python chunker: not a useful index,
+        // but the text is in it.
+        let chunks = split_markdown("a short note", ChunkParams { size: 0, overlap: 100 });
+        assert!(chunks.iter().all(|c| !c.text.trim().is_empty()), "{chunks:?}");
+        let covered: String = chunks.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(covered.replace(' ', ""), "ashortnote", "{chunks:?}");
+
+        let chunks = split_markdown("a short note", ChunkParams { size: 50, overlap: 800 });
+        assert_eq!(chunks.len(), 1, "{chunks:?}");
     }
 }
