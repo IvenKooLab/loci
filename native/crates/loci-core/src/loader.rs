@@ -81,12 +81,25 @@ pub fn tags_of(frontmatter: &str) -> String {
             .unwrap_or(value);
         let tags: Vec<String> = inner
             .split(',')
-            .map(|t| t.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+            .map(|t| unquote(t.trim()).to_string())
             .filter(|t| !t.is_empty())
             .collect();
         return tags.join(",");
     }
     String::new()
+}
+
+/// Remove one matching pair of surrounding quotes — never just one side.
+/// `Say "hi"` is written single-quoted, and stripping every quote character
+/// at the ends gave `Say "hi`: its closing quote eaten. `"mismatched'` is
+/// not a quoted value and stays as it is.
+pub fn unquote(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    if bytes.len() >= 2 && bytes[0] == bytes[bytes.len() - 1] && matches!(bytes[0], b'"' | b'\'') {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    }
 }
 
 /// Characters that make a plain scalar mean something else in YAML: a
@@ -263,6 +276,23 @@ mod tests {
         assert_eq!(frontmatter_scalar("- item"), "\"- item\"");
         assert_eq!(frontmatter_scalar("both ' and \""), "\"both ' and \\\"\"");
         assert_eq!(frontmatter_scalar("   "), "\"\"");
+    }
+
+    #[test]
+    fn tags_drop_one_matching_pair_of_quotes_never_just_one_side() {
+        // Each tag was trimmed of whatever quote characters sat at its
+        // ends, paired or not. A single-quoted tag holding double quotes —
+        // how `say "hi"` is written — came back as `say "hi`, its closing
+        // quote eaten; `"mismatched'` passed as a quoted value.
+        assert_eq!(tags_of(r#"tags: ['say "hi"']"#), r#"say "hi""#);
+        assert_eq!(tags_of(r#"tags: ["it's", 'x']"#), "it's,x");
+        assert_eq!(tags_of(r#"tags: "mismatched'"#), r#""mismatched'"#);
+        assert_eq!(tags_of(r#"tags: ["a", 'b']"#), "a,b");
+        // …and what frontmatter_scalar writes reads back as exactly that
+        for value in ["Deploy policy", r#"Say "hi""#, "it's fine", "Notes on #hashtags", "true"] {
+            let tags = tags_of(&format!("tags: [{}]", frontmatter_scalar(value)));
+            assert_eq!(tags, value);
+        }
     }
 
     #[test]
