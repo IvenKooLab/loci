@@ -98,3 +98,29 @@ def test_no_config_warning_leaks_into_demo_output(tmp_path, monkeypatch, capsys)
     with pytest.raises(SystemExit):
         cli.main()
     assert "config.toml not found" not in capsys.readouterr().err
+
+
+def test_a_dir_that_is_an_existing_file_gets_one_line_not_a_traceback(
+        tmp_path, monkeypatch, capsys):
+    """`--dir` is free text. Pointing it at a file that already exists ended
+    in a bare FileExistsError from inside shutil.copytree — with --reset and
+    without (an empty corpus scan re-copies, so the plain run copied too)."""
+    target = tmp_path / "notes.md"
+    target.write_text("a real note of the user's", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["loci", "demo", "--no-input", "--dir", str(target)])
+
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+
+    assert stop.value.code not in (None, 0)          # a failure, reported as one
+    assert "Traceback" not in capsys.readouterr().err
+    assert "not a directory" in str(stop.value)
+    assert target.read_text(encoding="utf-8") == "a real note of the user's"
+
+
+def test_ensure_corpus_refuses_a_file_even_on_reset(tmp_path):
+    target = tmp_path / "notes.md"
+    target.write_text("x", encoding="utf-8")
+    with pytest.raises(SystemExit, match="not a directory"):
+        demo.ensure_corpus(target, reset=True)
+    assert target.read_text(encoding="utf-8") == "x"

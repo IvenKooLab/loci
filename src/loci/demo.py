@@ -22,6 +22,9 @@ from loci.bm25 import BM25
 
 CORPUS = Path(__file__).resolve().parent / "demo_notes"
 DEFAULT_DIR = "loci-demo-notes"
+# Left in a corpus directory loci created from nothing. --reset clears a
+# directory that carries it and touches nothing else (see ensure_corpus).
+STAMP = ".loci-demo"
 
 # same defaults as [chunk] in config.example.toml
 CHUNK_SIZE, CHUNK_OVERLAP = 800, 100
@@ -44,6 +47,11 @@ def ensure_corpus(dest: Path, reset: bool = False) -> tuple[int, bool]:
     """Copy the bundled notes to `dest` unless they are already there.
     Returns (file count, copied) — an existing corpus is left alone so edits
     survive; `reset=True` restores the pristine copy."""
+    # `--dir` is free text: pointing it at a file that already exists used to
+    # end in a bare FileExistsError from inside copytree
+    if dest.exists() and not dest.is_dir():
+        raise SystemExit(f"loci: {dest} exists and is not a directory — "
+                         "pass --dir a directory for the sample notes")
     if reset or not dest.exists() or not any(dest.rglob("*.md")):
         shutil.copytree(CORPUS, dest, dirs_exist_ok=True)
         copied = True
