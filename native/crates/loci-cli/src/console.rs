@@ -937,20 +937,8 @@ fn remember_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         return (400, "application/json".into(),
                 json!({"error": "text is required"}).to_string().into_bytes());
     }
-    let tags: Vec<String> = body
-        .get("tags")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|t| t.as_str()).map(str::to_string).collect())
-        .unwrap_or_default();
-    let title = body
-        .get("title")
-        .and_then(|v| v.as_str())
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| {
-            text.lines().find(|l| !l.trim().is_empty()).unwrap_or("memory").trim().to_string()
-        });
-    let title: String = title.chars().take(80).collect();
+    let tags = note_tags(body.get("tags"));
+    let title = note_title(&text, body.get("title"));
 
     std::fs::create_dir_all(&state.memories).ok();
     let (y, mo, d, h, mi, sec) = now_datetime();
@@ -961,11 +949,8 @@ fn remember_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         path = state.memories.join(format!("{base}-{n}.md"));
         n += 1;
     }
-    let mut tag_list = vec!["memory".to_string()];
-    tag_list.extend(tags.iter().filter(|t| !t.trim().is_empty()).cloned());
     let iso = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}");
-    let front = format!("---\ntags: [{}]\ncreated: {iso}\ntitle: {title}\n---\n",
-                        tag_list.join(", "));
+    let front = note_front(&tags, &iso, &title);
     let tmp = path.with_extension("md.tmp");
     if std::fs::write(&tmp, format!("{front}# {title}\n\n{text}\n")).is_err() {
         return (500, "application/json".into(),
@@ -984,6 +969,59 @@ fn remember_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         Err(e) => (500, "application/json".into(),
                    json!({"error": format!("{e:#}")}).to_string().into_bytes()),
     }
+}
+
+/// The note's title: the one given, else the body's first line without its
+/// hashes (`title: # Heading` reads back as no title at all: a YAML comment),
+/// else "memory" — one line, at most 80 characters.
+fn note_title(text: &str, given: Option<&Value>) -> String {
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let given = match given {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.trim().to_string(),
+        Some(other) => other.to_string(),       // a number is stored, not refused
+    };
+    let first_line = text.lines().map(str::trim).find(|l| !l.is_empty())
+        .map(|l| l.trim_start_matches('#').trim())
+        .unwrap_or("");
+    let title = if !given.is_empty() {
+        one_line(&given)
+    } else if !first_line.is_empty() {
+        one_line(first_line)
+    } else {
+        "memory".to_string()
+    };
+    title.chars().take(80).collect::<String>().trim().to_string()
+}
+
+/// The note's tags, the `memory` tag first: a list, or one comma-separated
+/// string (hosts do not all validate the schema). An item that is not a
+/// string is stored in its text form rather than refused.
+fn note_tags(given: Option<&Value>) -> Vec<String> {
+    let raw: Vec<String> = match given {
+        Some(Value::Array(items)) => items.iter()
+            .filter(|v| !v.is_null())
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .collect(),
+        Some(Value::String(s)) => s.split(',').map(str::to_string).collect(),
+        _ => Vec::new(),
+    };
+    let mut tags = vec!["memory".to_string()];
+    tags.extend(raw.iter().map(|t| loci_core::loader::tag_text(t)).filter(|t| !t.is_empty()));
+    tags
+}
+
+/// A new note's frontmatter block, closing fence included. Tags and titles
+/// are caller input: written bare, a comma split a tag in two, ` #` cut a
+/// title off (a YAML comment) and a newline in one ended the block early.
+fn note_front(tags: &[String], created: &str, title: &str) -> String {
+    use loci_core::loader::frontmatter_scalar;
+    let tags: Vec<String> = tags.iter().map(|t| frontmatter_scalar(t)).collect();
+    format!("---\ntags: [{}]\ncreated: {created}\ntitle: {}\n---\n",
+            tags.join(", "), frontmatter_scalar(title))
 }
 
 /// Civil date and time (UTC) of a Unix timestamp, no chrono dependency.
@@ -1102,9 +1140,7 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
             p
         }
         None => {
-            let title = body.get("title").and_then(|v| v.as_str())
-                .map(|t| t.chars().take(80).collect::<String>())
-                .unwrap_or_else(|| text.lines().next().unwrap_or("memory").to_string());
+            let title = note_title(&text, body.get("title"));
             let ts = std::time::SystemTime::now()
                 .duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
             let mut path = state.memories.join(format!("{ts}-{}.md", slugify(&title)));
@@ -1114,7 +1150,7 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
                 n += 1;
             }
             let iso = stamp(unix_now());       // `created:` carries the date, like every other note
-            let front = format!("---\ntags: [memory]\ncreated: {iso}\ntitle: {title}\n---\n");
+            let front = note_front(&["memory".to_string()], &iso, &title);
             std::fs::write(&path, format!("{front}# {title}\n\n{text}\n")).ok();
             path
         }
@@ -1449,6 +1485,100 @@ mod tests {
         let indexed: Vec<String> = store.all_texts().unwrap().into_iter().map(|(_, t)| t).collect();
         assert!(indexed.iter().any(|t| t.contains("still here")), "still searchable: {indexed:?}");
         assert!(!st.memories.join(".trash").is_dir() || std::fs::read_dir(st.memories.join(".trash")).unwrap().next().is_none());
+    }
+
+    // ---- what a new note's frontmatter is made of ----
+
+    /// The one note in a fresh state's memories directory.
+    fn the_note(st: &ConsoleState) -> String {
+        let mut notes: Vec<PathBuf> = std::fs::read_dir(&st.memories).unwrap().flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"))
+            .collect();
+        notes.sort();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        std::fs::read_to_string(&notes[0]).unwrap()
+    }
+
+    #[test]
+    fn a_title_with_yaml_characters_is_quoted_and_kept_to_one_line() {
+        // Tags and titles are caller input, and they were spliced in bare.
+        // `title: Draft #2` reads back as "Draft" in the Python console (a
+        // YAML comment), and a title holding a newline ended the frontmatter
+        // early — `title: "x\n---\ninjected: true"` wrote a key nobody sent.
+        // The Python build quotes them (loci.memories.frontmatter_scalar).
+        let st = state();
+        let (code, _, body) = remember_write(&st, json!({"text": "body", "title": "Draft #2"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let note = the_note(&st);
+        assert!(note.contains("\ntitle: \"Draft #2\"\n"), "{note}");
+
+        for title in ["x\n---\ninjected: true", "Say \"hi\"", "[draft] plan", "true",
+                      "  spaced  out  ", "部署策略：v2"] {
+            let st = state();
+            let (code, _, body) = remember_write(&st, json!({"text": "body", "title": title}));
+            assert_eq!(code, 200, "{title:?}: {}", String::from_utf8_lossy(&body));
+            let note = the_note(&st);
+            assert_eq!(note.matches("\n---").count(), 1, "one frontmatter block:\n{note}");
+            let expected = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (front, _) = loci_core::loader::parse_frontmatter(&note);
+            let written = front.lines().find_map(|l| l.strip_prefix("title: ")).unwrap();
+            // one matching pair of surrounding quotes — never just one side
+            let bytes = written.as_bytes();
+            let read_back = if bytes.len() >= 2 && bytes[0] == bytes[bytes.len() - 1]
+                && matches!(bytes[0], b'"' | b'\'') {
+                &written[1..written.len() - 1]
+            } else {
+                written
+            };
+            assert_eq!(read_back, expected, "{title:?} was written {written:?}");
+            assert!(!note.contains("\ninjected: true"), "{note}");
+        }
+    }
+
+    #[test]
+    fn a_tag_with_a_comma_or_bracket_does_not_break_the_tag_list() {
+        let st = state();
+        let (code, _, body) = remember_write(&st, json!({
+            "text": "body", "title": "tags",
+            "tags": ["a,b", "x]y", "it's", "line\nbreak", "plain", 7, null, "  "]}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let (front, _) = loci_core::loader::parse_frontmatter(&the_note(&st));
+        assert_eq!(loci_core::loader::tags_of(&front), "memory,a b,x]y,it's,line break,plain,7");
+
+        // a host that sends one comma-separated string meant a list of tags
+        let st = state();
+        let (code, _, _) = remember_write(&st, json!({"text": "body", "title": "t", "tags": "rag, memory system"}));
+        assert_eq!(code, 200);
+        let (front, _) = loci_core::loader::parse_frontmatter(&the_note(&st));
+        assert_eq!(loci_core::loader::tags_of(&front), "memory,rag,memory system");
+    }
+
+    #[test]
+    fn a_body_that_opens_with_a_heading_titles_itself_without_the_hashes() {
+        // `title: # Heading` reads back as no title at all: a YAML comment.
+        let st = state();
+        let (code, _, body) = remember_write(&st, json!({"text": "# Heading\n\nbody"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let note = the_note(&st);
+        assert!(note.contains("\ntitle: Heading\n"), "{note}");
+        assert!(note.contains("\n# Heading\n\nbody"), "{note}");
+
+        // …through the editor's "new note" too, which sends no title of its own
+        let st = state();
+        let (code, _, _) = memory_write(&st, json!({"text": "##  Two   words \nbody"}));
+        assert_eq!(code, 200);
+        assert!(the_note(&st).contains("\ntitle: Two words\n"), "{}", the_note(&st));
+
+        // a number for a title is stored, not refused; and 80 characters at most
+        let st = state();
+        let (code, _, _) = memory_write(&st, json!({"text": "body", "title": 42}));
+        assert_eq!(code, 200);
+        assert!(the_note(&st).contains("\ntitle: 42\n"), "{}", the_note(&st));
+        let st = state();
+        let (code, _, _) = memory_write(&st, json!({"text": "body", "title": "x".repeat(100)}));
+        assert_eq!(code, 200);
+        assert!(the_note(&st).contains(&format!("\ntitle: {}\n", "x".repeat(80))), "{}", the_note(&st));
     }
 
     // ---- cross-site requests, through `handle` on a real socket ----

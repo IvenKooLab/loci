@@ -89,6 +89,53 @@ pub fn tags_of(frontmatter: &str) -> String {
     String::new()
 }
 
+/// Characters that make a plain scalar mean something else in YAML: a
+/// comment, a list, an anchor, a key, a quote.
+const NOT_PLAIN: &[char] = &['"', '\'', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>',
+                             '%', '@', '`', ':', ','];
+/// …and the ones a scalar may not start with either.
+const NOT_PLAIN_FIRST: &[char] = &['"', '\'', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>',
+                                   '%', '@', '`', ':', ',', '?', '~', '-'];
+/// Bare, these read back as booleans and null.
+const YAML_WORDS: &[&str] = &["true", "false", "null", "yes", "no", "on", "off"];
+
+/// A tag or a title as frontmatter needs it written: plain when plainly
+/// safe, single-quoted when it holds double quotes, double-quoted otherwise.
+/// Always one line.
+///
+/// Both are caller input (JSON from the console) and used to be spliced in
+/// bare: a tag with a comma broke the whole tag list, a title with ` #` was
+/// cut off at the hash — a YAML comment, where the frontmatter is read as
+/// YAML — and a newline in a title ended the frontmatter early, so
+/// `title: "x\n---\ninjected: true"` wrote a key nobody sent.
+pub fn frontmatter_scalar(value: &str) -> String {
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if value.is_empty() {
+        return "\"\"".into();
+    }
+    let plainly_safe = !value.starts_with(NOT_PLAIN_FIRST)
+        && !value.contains(NOT_PLAIN)
+        && !YAML_WORDS.contains(&value.to_ascii_lowercase().as_str());
+    if plainly_safe {
+        return value;
+    }
+    if !value.contains('"') {
+        return serde_json::to_string(&value).unwrap_or_else(|_| "\"\"".into());
+    }
+    if !value.contains('\'') {
+        return format!("'{value}'");
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// A tag as loci carries it: one line, no commas (they separate the tags
+/// once the list is joined for the index), at most 60 characters.
+pub fn tag_text(tag: &str) -> String {
+    let one_line = tag.split_whitespace().collect::<Vec<_>>().join(" ").replace(',', " ");
+    one_line.split_whitespace().collect::<Vec<_>>().join(" ")
+        .chars().take(60).collect::<String>().trim().to_string()
+}
+
 /// `[[target]]` and `[[target|alias]]` -> target.
 pub fn extract_wikilinks(body: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -200,6 +247,31 @@ mod tests {
         assert_eq!(tags_of("tags: aurora, hardware"), "aurora,hardware");
         assert_eq!(tags_of(r#"tags: ["x", 'y']"#), "x,y");
         assert_eq!(tags_of("title: nope"), "");
+    }
+
+    #[test]
+    fn a_scalar_is_plain_only_when_plaintly_safe() {
+        // the same cases loci.memories.frontmatter_scalar is held to
+        assert_eq!(frontmatter_scalar("Deploy policy"), "Deploy policy");
+        assert_eq!(frontmatter_scalar("部署策略 v2"), "部署策略 v2");
+        assert_eq!(frontmatter_scalar(r#"Say "hi""#), r#"'Say "hi"'"#);
+        assert_eq!(frontmatter_scalar("it's fine"), "\"it's fine\"");
+        assert_eq!(frontmatter_scalar("Notes on #hashtags"), "\"Notes on #hashtags\"");
+        assert_eq!(frontmatter_scalar("true"), "\"true\"");          // would read as a boolean
+        assert_eq!(frontmatter_scalar("line one\nline two"), "line one line two");   // one line, always
+        assert_eq!(frontmatter_scalar("[draft] plan"), "\"[draft] plan\"");
+        assert_eq!(frontmatter_scalar("- item"), "\"- item\"");
+        assert_eq!(frontmatter_scalar("both ' and \""), "\"both ' and \\\"\"");
+        assert_eq!(frontmatter_scalar("   "), "\"\"");
+    }
+
+    #[test]
+    fn a_tag_is_one_line_with_no_commas_and_at_most_60_characters() {
+        assert_eq!(tag_text("a, b"), "a b");
+        assert_eq!(tag_text("line\nbreak"), "line break");
+        assert_eq!(tag_text("say \"hi\""), "say \"hi\"");
+        assert_eq!(tag_text("   "), "");
+        assert_eq!(tag_text(&"x".repeat(100)), "x".repeat(60));
     }
 
     #[test]
