@@ -150,3 +150,61 @@ fn a_tilde_in_the_config_is_the_home_directory() {
     assert!(ok, "{text}");
     assert!(text.contains("notes/a.md") && text.contains("agent-notes/m.md"), "{text}");
 }
+
+#[test]
+fn loci_home_anchors_the_instance_wherever_the_command_runs() {
+    // "Point each MCP client at the same LOCI_HOME so they share the same
+    // config, index and memory files." The native build never looked at it:
+    // with no --config it read ./config.toml from the launch directory, and
+    // every relative path in a config followed the process directory — and
+    // an MCP host launches its servers wherever it likes, so its loci
+    // answered from an empty index of its own.
+    let home = scratch("home");
+    let away = scratch("away");
+    std::fs::create_dir_all(home.join("notes")).unwrap();
+    std::fs::write(home.join("notes/a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(home.join("config.toml"), "[[sources]]\npath = \"notes\"\n\n[store]\npath = \"index.db\"\n").unwrap();
+
+    // indexed from inside the instance, as a first run is
+    let (ok, text) = loci_from(&home, &home, None, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+
+    // …and found from anywhere, given LOCI_HOME and no --config at all
+    let (ok, text) = loci_from(&away, &home, Some(&home), &["--offline", "search", "humidity"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("a.md"), "{text}");
+    assert!(!away.join("index.db").exists(), "a second, empty index: {text}");
+    let (ok, text) = loci_from(&away, &home, Some(&home), &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    assert!(!away.join("index.db").exists(), "{text}");
+}
+
+#[test]
+fn the_mcp_server_reads_its_config_from_loci_home() {
+    // The README points every MCP client at one instance with
+    //   "env": { "LOCI_HOME": "/path/to/instance" }
+    // and no --config. The server read ./config.toml from wherever its host
+    // happened to launch it, so each client got an instance of its own.
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let home = scratch("mcp-home");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loci-mcp"))
+        .current_dir(scratch("mcp-cwd"))
+        .env("LOCI_HOME", &home)
+        .env_remove("BRAIN_EMBED_API_KEY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap()
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("\"id\":1"), "the session was answered: {stdout}");
+    assert!(stderr.contains(&home.join("config.toml").display().to_string()),
+            "it looked in LOCI_HOME: {stderr}");
+}

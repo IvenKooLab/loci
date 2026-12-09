@@ -168,12 +168,49 @@ fn expand_tilde(path: &str) -> PathBuf {
 
 impl Config {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let home = std::env::var_os("LOCI_HOME").map(PathBuf::from);
+        Self::load_from(path.as_ref(), home.as_deref())
+    }
+
+    /// Where the config is read from: `LOCI_HOME/config.toml` when
+    /// `LOCI_HOME` is set and `path` is the default, else `path` itself.
+    pub fn location(path: impl AsRef<Path>) -> PathBuf {
         let path = path.as_ref();
+        match std::env::var_os("LOCI_HOME") {
+            Some(home) if path == Path::new("config.toml") => {
+                expand_tilde(&PathBuf::from(home).to_string_lossy()).join("config.toml")
+            }
+            _ => path.to_path_buf(),
+        }
+    }
+
+    /// Read the config at `path`.
+    ///
+    /// `home` is `LOCI_HOME`: it anchors an instance, as in the Python build.
+    /// With the default config path the config is read from there, and every
+    /// relative path in it — the store, the sources, the harness paths, the
+    /// icons — is resolved against it, so the same config works from any
+    /// directory. An MCP host launches its servers wherever it likes:
+    /// "Point each MCP client at the same LOCI_HOME so they share the same
+    /// config, index and memory files." This build never looked at it, so its
+    /// server read `./config.toml` from the launch directory and answered
+    /// from an empty index of its own.
+    ///
+    /// Without `LOCI_HOME` a relative path is relative to the directory the
+    /// command runs in — there as well.
+    pub fn load_from(path: &Path, home: Option<&Path>) -> Result<Self> {
+        let home = home.map(|h| expand_tilde(&h.to_string_lossy()));
+        let path: PathBuf = match &home {
+            Some(home) if path == Path::new("config.toml") => home.join("config.toml"),
+            _ => path.to_path_buf(),
+        };
         let mut cfg: Config = if path.exists() {
-            let text = std::fs::read_to_string(path)
+            let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("read {path:?}"))?;
             toml::from_str(&text).with_context(|| format!("parse {path:?}"))?
         } else {
+            eprintln!("[warn] {} not found — using defaults \
+                       (first run: cp config.example.toml config.toml)", path.display());
             Config::default()
         };
         // provider defaults mirror the Python config: embed must be an
@@ -189,7 +226,28 @@ impl Config {
             cfg.embed.api_key = v;
         }
         cfg.expand_paths();
+        if let Some(home) = &home {
+            cfg.anchor_at(home);
+        }
         Ok(cfg)
+    }
+
+    /// Resolve every relative configured path against `base`.
+    fn anchor_at(&mut self, base: &Path) {
+        let anchored = |path: &str| -> String {
+            let p = Path::new(path);
+            if p.is_absolute() { path.to_string() } else { base.join(p).to_string_lossy().to_string() }
+        };
+        self.store.path = anchored(&self.store.path);
+        self.http.icons = anchored(&self.http.icons);
+        for source in &mut self.sources {
+            source.path = anchored(&source.path);
+        }
+        for harness in &mut self.harness {
+            for path in &mut harness.paths {
+                *path = anchored(path);
+            }
+        }
     }
 
     /// `~` at the start of a configured path is the home directory, as it is
@@ -306,5 +364,39 @@ chunk_size = 1200
         // a path with nothing to expand is left as it is
         assert_eq!(expand_tilde("notes/v2"), PathBuf::from("notes/v2"));
         assert_eq!(expand_tilde("/root/~x"), PathBuf::from("/root/~x"));
+    }
+
+    #[test]
+    fn loci_home_anchors_the_instance() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let home = std::env::temp_dir().join(format!(
+            "loci-home-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), concat!(
+            "[[sources]]\npath = \"notes\"\n",
+            "[[harness]]\nname = \"a\"\npaths = [\"agents\", \"/elsewhere\"]\n",
+            "[store]\npath = \"index.db\"\n",
+        )).unwrap();
+
+        // the default path means "the instance's config"
+        let cfg = Config::load_from(Path::new("config.toml"), Some(&home)).unwrap();
+        assert_eq!(cfg.store_path(), home.join("index.db"));
+        assert_eq!(PathBuf::from(&cfg.sources[0].path), home.join("notes"));
+        assert_eq!(PathBuf::from(&cfg.harness[0].paths[0]), home.join("agents"));
+        assert_eq!(cfg.harness[0].paths[1], "/elsewhere", "an absolute path stays");
+
+        // an explicit path elsewhere is that file, anchored all the same
+        let elsewhere = home.join("other.toml");
+        std::fs::copy(home.join("config.toml"), &elsewhere).unwrap();
+        let cfg = Config::load_from(&elsewhere, Some(&home)).unwrap();
+        assert_eq!(cfg.store_path(), home.join("index.db"));
+
+        // no LOCI_HOME: relative paths are left to the directory the command runs in
+        let cfg = Config::load_from(&elsewhere, None).unwrap();
+        assert_eq!(cfg.store_path(), PathBuf::from("index.db"));
+        assert_eq!(cfg.sources[0].path, "notes");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

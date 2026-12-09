@@ -277,13 +277,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 println!("  {mark} {name:<16} {detail}");
             };
 
+            let config_file = Config::location(&cli.config);
             say(
-                Some(cli.config.exists()),
+                Some(config_file.exists()),
                 "config file",
-                if cli.config.exists() {
-                    "found"
+                &if config_file.exists() {
+                    format!("found: {}", config_file.display())
                 } else {
-                    "missing (copy config.example.toml to config.toml)"
+                    format!("{} missing (copy config.example.toml to config.toml)",
+                            config_file.display())
                 },
             );
             say(
