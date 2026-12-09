@@ -306,7 +306,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 &format!("{} chunks at {}", store.count()?, store.path().display()),
             );
 
-            if !cfg.embed.api_key.is_empty() {
+            if cli.offline {
+                // the offline embedder answers "ping" on the spot; it says
+                // nothing about the endpoint
+                say(None, "embed endpoint", "not checked: --offline makes no requests");
+            } else if !cfg.embed.api_key.is_empty() {
                 match embedder_for(&cfg, cli.offline).and_then(|e| e.embed(&["ping".to_string()])) {
                     Ok(v) => say(
                         Some(true),
