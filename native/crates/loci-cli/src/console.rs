@@ -15,7 +15,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
 use base64::Engine as _;
@@ -41,6 +41,9 @@ do not invent. End your reply with a list of citations in the form [source: file
 
 const RING: usize = 500;
 const UPLOAD_MAX_BYTES: usize = 16 << 20;
+/// How long a peer may go quiet on one read or write before its connection
+/// is dropped.
+const STALL_AFTER: Duration = Duration::from_secs(60);
 
 pub struct ConsoleState {
     pub root: PathBuf,     // corpus root (shown in /sources via cfg)
@@ -49,6 +52,7 @@ pub struct ConsoleState {
     pub db: PathBuf,       // index file
     pub cfg: Config,
     pub offline: bool,
+    stall_after: Duration,
     queries: Mutex<VecDeque<Value>>,
     audit: Mutex<VecDeque<Value>>,
 }
@@ -200,6 +204,7 @@ pub fn serve_bound(root: PathBuf, listener: TcpListener, mut cfg: Config,
         db,
         cfg,
         offline: use_offline,
+        stall_after: STALL_AFTER,
         queries: Mutex::new(VecDeque::new()),
         audit: Mutex::new(VecDeque::new()),
     });
@@ -398,11 +403,22 @@ fn bad_request(stream: &mut TcpStream, error: &str) -> std::io::Result<()> {
     respond(stream, 400, "application/json", &json!({ "error": error }).to_string())
 }
 
+/// Did a read or write give up because the peer went quiet?
+fn stalled(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+}
+
 fn handle(state: &ConsoleState, stream: &mut TcpStream) -> std::io::Result<()> {
+    // No socket timeout meant a peer that stopped sending held its thread
+    // for good: a crashed upload, a laptop that went to sleep mid-request, a
+    // browser's idle pre-connect that never asked for anything.
+    stream.set_read_timeout(Some(state.stall_after))?;
+    stream.set_write_timeout(Some(state.stall_after))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let head = match read_head(&mut reader) {
         Ok(Some(head)) => head,
         Ok(None) => return Ok(()),                 // closed without asking anything
+        Err(e) if stalled(&e) => return Ok(()),    // went quiet before it finished asking
         Err(e) => return bad_request(stream, &e.to_string()),
     };
     let Head { method, path, query, length, host, origin } = head;
@@ -426,11 +442,14 @@ fn handle(state: &ConsoleState, stream: &mut TcpStream) -> std::io::Result<()> {
     let mut body_bytes = vec![0u8; length];
     if length > 0 {
         if let Err(e) = reader.read_exact(&mut body_bytes) {
-            // hung up before the body it announced: there is nothing to parse
-            return if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                bad_request(stream, "invalid JSON body")
-            } else {
-                Err(e)
+            return match e.kind() {
+                // hung up before the body it announced: nothing to parse
+                std::io::ErrorKind::UnexpectedEof => bad_request(stream, "invalid JSON body"),
+                // announced a body and went quiet (see ConsoleState::stall_after)
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => respond(
+                    stream, 408, "application/json",
+                    r#"{"error":"request body not received in time"}"#),
+                _ => Err(e),
             };
         }
     }
@@ -476,7 +495,8 @@ fn mime_for(name: &str) -> &'static str {
 fn respond(stream: &mut TcpStream, status: u16, ctype: &str, body: &str) -> std::io::Result<()> {
     let reason = match status {
         200 => "OK", 400 => "Bad Request", 401 => "Unauthorized",
-        403 => "Forbidden", 404 => "Not Found", 413 => "Payload Too Large",
+        403 => "Forbidden", 404 => "Not Found", 408 => "Request Timeout",
+        413 => "Payload Too Large",
         _ => "Error",
     };
     let head = format!(
@@ -943,10 +963,10 @@ fn index_one(state: &ConsoleState, path: &Path) -> Result<usize> {
         anyhow::bail!("no indexable text");
     }
     let embedder = state.embedder();
-    let store = Store::open(&state.db)?;
+    let store = Store::open(&state.db).context("open the index")?;
     let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
     let chashes: Vec<String> = texts.iter().map(|t| loader::chunk_hash(t)).collect();
-    let reuse = store.reuse_map(&doc.path.to_string_lossy())?;
+    let reuse = store.reuse_map(&doc.path.to_string_lossy()).context("look up the vectors to reuse")?;
     let mut vectors: Vec<Option<Vec<f32>>> = chashes
         .iter()
         .map(|h| reuse.get(h).cloned())
@@ -976,10 +996,10 @@ fn index_one(state: &ConsoleState, path: &Path) -> Result<usize> {
         mtime: doc.mtime,
         tags: &doc.tags,
         chunks: &pairs,
-        chashes: &chashes,
-        vectors: &final_vectors,
+        chashes: &chashes,        vectors: &final_vectors,
         links: &links,
-    })
+    }).context("write the chunks")?;
+    Ok(chunks.len())
 }
 
 /// `POST /remember` — the Python build's memory-capture endpoint, mirrored so
@@ -1388,6 +1408,7 @@ mod tests {
             db: root.join("index.db"),
             cfg: Config::default(),
             offline: true,
+            stall_after: Duration::from_millis(300),
             queries: Mutex::new(VecDeque::new()),
             audit: Mutex::new(VecDeque::new()),
         }
@@ -1606,6 +1627,63 @@ mod tests {
         }
         let names = memory_files(&st);
         assert_eq!(names.len(), 16, "{names:?}");
+    }
+
+    // ---- a peer that stops talking ----
+
+    /// Run `handle` on an accepted socket in another thread and fail if it
+    /// has not returned within `wait` — a stalled read blocks for good.
+    fn handle_returns_within(st: &Arc<ConsoleState>, raw: &[u8], wait: Duration) -> Option<String> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        client.write_all(raw).unwrap();
+        let st = Arc::clone(st);
+        let done = std::thread::spawn(move || {
+            let mut server = server;
+            let _ = handle(&st, &mut server);
+        });
+        let started = Instant::now();
+        while !done.is_finished() {
+            assert!(started.elapsed() < wait, "handle is still blocked after {wait:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(listener);
+        let mut bytes = Vec::new();
+        let _ = client.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = client.read_to_end(&mut bytes);
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[test]
+    fn a_body_that_never_arrives_is_answered_and_the_thread_set_free() {
+        // There was no socket timeout. A peer that sent Content-Length and
+        // then stopped — a crashed upload, a laptop that went to sleep
+        // mid-request — held its thread for good; so did a connection that
+        // never said anything (a browser's idle pre-connect).
+        let st = Arc::new(state());                 // the fixture times out after 300 ms
+        let out = handle_returns_within(&st, b"POST /search HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+            Content-Type: application/json\r\nContent-Length: 500\r\n\r\n{", Duration::from_secs(10))
+            .unwrap();
+        assert!(out.contains(" 408 "), "{out}");
+        assert!(out.contains("request body not received in time"), "{out}");
+    }
+
+    #[test]
+    fn a_connection_that_goes_quiet_before_asking_is_closed() {
+        let st = Arc::new(state());
+        for raw in [&b""[..], b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n"] {
+            let out = handle_returns_within(&st, raw, Duration::from_secs(10));
+            assert_eq!(out.as_deref(), Some(""), "nothing to answer: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_timeout_is_a_minute() {
+        // long enough for a slow upload to make progress, short enough that
+        // abandoned connections do not pile up — http.server's own value
+        assert_eq!(STALL_AFTER, Duration::from_secs(60));
+        assert!(state().stall_after < Duration::from_secs(1), "the fixture must not wait a minute");
     }
 
     // ---- what a new note's frontmatter is made of ----
