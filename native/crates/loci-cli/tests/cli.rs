@@ -117,3 +117,36 @@ fn offline_ingest_needs_no_embedding_key() {
     assert!(!ok, "{text}");
     assert!(text.contains("embed.api_key"), "{text}");
 }
+
+#[test]
+fn a_tilde_in_the_config_is_the_home_directory() {
+    // `path = "~/notes"` is how everyone writes a path in a config. The
+    // native build took it literally: `loci ingest` answered "source
+    // directory unavailable: ~/notes", a harness with
+    // `paths = ["~/.codex/memories"]` held nothing, quietly, and a store at
+    // `~/index.db` was created under a directory named `~` inside whatever
+    // directory the command ran from. The Python build expands `~` in every
+    // path.
+    let home = scratch("home");
+    let away = scratch("away");
+    std::fs::create_dir_all(home.join("notes")).unwrap();
+    std::fs::create_dir_all(home.join("agent-notes")).unwrap();
+    std::fs::write(home.join("notes/a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(home.join("agent-notes/m.md"), "an agent's note about humidity").unwrap();
+    std::fs::write(home.join("config.toml"), concat!(
+        "[[sources]]\npath = \"~/notes\"\n\n",
+        "[[harness]]\nname = \"my-agent\"\ntype = \"generic\"\npaths = [\"~/agent-notes\"]\n\n",
+        "[store]\npath = \"~/index.db\"\n",
+    )).unwrap();
+
+    let config = home.join("config.toml").to_string_lossy().to_string();
+    let (ok, text) = loci_from(&away, &home, None, &["--config", &config, "--offline", "ingest"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("2 added"), "{text}");
+    assert!(home.join("index.db").is_file(), "{text}");
+    assert!(!away.join("~").exists(), "a directory named ~ under {away:?}");
+
+    let (ok, text) = loci_from(&away, &home, None, &["--config", &config, "--offline", "search", "humidity"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("notes/a.md") && text.contains("agent-notes/m.md"), "{text}");
+}

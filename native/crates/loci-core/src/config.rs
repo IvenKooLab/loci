@@ -156,6 +156,16 @@ impl Default for LlmConfig {
     }
 }
 
+/// A path as its user wrote it, with a leading `~` as the home directory.
+fn expand_tilde(path: &str) -> PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match (home, path.strip_prefix("~/")) {
+        (Some(home), Some(rest)) => PathBuf::from(home).join(rest),
+        (Some(home), None) if path == "~" => PathBuf::from(home),
+        _ => PathBuf::from(path),
+    }
+}
+
 impl Config {
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
@@ -178,7 +188,27 @@ impl Config {
         if let Ok(v) = std::env::var("BRAIN_EMBED_API_KEY") {
             cfg.embed.api_key = v;
         }
+        cfg.expand_paths();
         Ok(cfg)
+    }
+
+    /// `~` at the start of a configured path is the home directory, as it is
+    /// to a shell. The Python build expands it wherever a path is used; this
+    /// one took it literally — `loci ingest` answered "source directory
+    /// unavailable: ~/notes", a harness with `paths = ["~/.codex/memories"]`
+    /// held nothing, quietly, and a store at `~/index.db` was created under a
+    /// directory named `~` inside whatever directory the command ran from.
+    fn expand_paths(&mut self) {
+        self.store.path = expand_tilde(&self.store.path).to_string_lossy().to_string();
+        self.http.icons = expand_tilde(&self.http.icons).to_string_lossy().to_string();
+        for source in &mut self.sources {
+            source.path = expand_tilde(&source.path).to_string_lossy().to_string();
+        }
+        for harness in &mut self.harness {
+            for path in &mut harness.paths {
+                *path = expand_tilde(path).to_string_lossy().to_string();
+            }
+        }
     }
 
     pub fn tokenizer(&self) -> Tokenizer {
@@ -257,5 +287,24 @@ chunk_size = 1200
         let problems = cfg.validate();
         assert!(problems.iter().any(|p| p.contains("embed.api_key")));
         assert!(problems.iter().any(|p| p.contains("sources")));
+    }
+
+    #[test]
+    fn a_tilde_in_a_path_is_the_home_directory() {
+        // `path = "~/notes"` is how everyone writes a path in a config
+        let mut cfg: Config = toml::from_str(
+            "[[sources]]\npath = \"~/notes\"\n\
+             [[harness]]\nname = \"a\"\npaths = [\"~/agent\", \"/elsewhere\"]\n\
+             [store]\npath = \"~/index.db\"\n[http]\nicons = \"~/icons\"\n").unwrap();
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        cfg.expand_paths();
+        assert_eq!(PathBuf::from(&cfg.sources[0].path), home.join("notes"));
+        assert_eq!(PathBuf::from(&cfg.harness[0].paths[0]), home.join("agent"));
+        assert_eq!(cfg.harness[0].paths[1], "/elsewhere");
+        assert_eq!(PathBuf::from(&cfg.store.path), home.join("index.db"));
+        assert_eq!(PathBuf::from(&cfg.http.icons), home.join("icons"));
+        // a path with nothing to expand is left as it is
+        assert_eq!(expand_tilde("notes/v2"), PathBuf::from("notes/v2"));
+        assert_eq!(expand_tilde("/root/~x"), PathBuf::from("/root/~x"));
     }
 }
