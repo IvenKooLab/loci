@@ -208,3 +208,19 @@ fn the_mcp_server_reads_its_config_from_loci_home() {
     assert!(stderr.contains(&home.join("config.toml").display().to_string()),
             "it looked in LOCI_HOME: {stderr}");
 }
+
+#[test]
+fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
+    // `jieba` is the Python build's fourth tokenizer. Configured, the native
+    // build ranked by keywords with `default` instead and said nothing —
+    // the lexical half of every search was not the one the index was built
+    // with, and nothing ranked where it should have.
+    let dir = scratch("tokenizer");
+    std::fs::write(dir.join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[bm25]\ntokenizer = \"jieba\"\n", dir.to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("bm25.tokenizer") && text.contains("jieba"),
+            "the tokenizer is named: {text}");
+}

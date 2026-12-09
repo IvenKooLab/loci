@@ -229,6 +229,18 @@ impl Config {
         if let Some(home) = &home {
             cfg.anchor_at(home);
         }
+        // An ingest refuses a tokenizer it does not have (`validate`). Search
+        // ran on with `default` and said nothing, so the lexical half of a
+        // search was not the one the index was built with — for a config
+        // that names `jieba`, the Python build's fourth, on every query.
+        if Tokenizer::from_name(&cfg.bm25.tokenizer).is_none() {
+            eprintln!(
+                "[warn] bm25.tokenizer = {:?} is not one this build has {:?} — \
+                 ranking by keywords uses \"default\" instead",
+                cfg.bm25.tokenizer,
+                Tokenizer::names()
+            );
+        }
         Ok(cfg)
     }
 
