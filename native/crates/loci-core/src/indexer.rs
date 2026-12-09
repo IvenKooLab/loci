@@ -61,6 +61,15 @@ pub fn ingest(
             anyhow::bail!("source directory unavailable; index left unchanged: {}", source.path);
         }
     }
+    // One vector space per index. A second model is refused before anything
+    // is touched — the prune step included.
+    if !force {
+        store.require_embed(embedder.model())?;
+    }
+    let was_empty = store.count()? == 0;
+    let unstamped = store.meta("embed_model")?.is_none();
+    let mut embedded_dim: Option<usize> = None;
+
     let mut report = IngestReport::default();
     let docs = collect_documents(cfg);
     let keep: HashSet<String> = docs
@@ -128,6 +137,9 @@ pub fn ingest(
                 );
             }
             for (slot, vec) in missing.iter().zip(fresh) {
+                if embedded_dim.is_none() {
+                    embedded_dim = Some(vec.len());
+                }
                 vectors[*slot] = Some(vec);
             }
         }
@@ -150,11 +162,19 @@ pub fn ingest(
         report.chunks += n;
     }
 
-    if let Some(first) = docs.first() {
-        let dims = embedder.embed(&[first.body.chars().take(64).collect::<String>()])?;
-        if let Some(v) = dims.first() {
-            store.set_meta("embed_model", embedder.model())?;
-            store.set_meta("embed_dim", &v.len().to_string())?;
+    // Which model the index is from is put on record only when every vector
+    // in it is that model's: after a rebuild, after a first ingest, or when
+    // nothing was on record. It used to be written after every ingest, a
+    // no-op one included — and each ingest ended by embedding a text to
+    // learn the dimension. So switching the model in config and running
+    // `loci ingest` mixed the new model into the old vectors and restamped
+    // the index as the new model's; and an ingest with nothing to do made an
+    // embedding request anyway (one that failed whenever the endpoint was
+    // down, for an index that needed nothing).
+    if force || was_empty || unstamped {
+        store.set_meta("embed_model", embedder.model())?;
+        if let Some(dim) = embedded_dim {
+            store.set_meta("embed_dim", &dim.to_string())?;
         }
     }
     store.touch()?;
@@ -273,5 +293,68 @@ mod tests {
         let (_dir, cfg, mut store, emb) = setup();
         ingest(&cfg, &mut store, &emb, false).unwrap();
         assert_eq!(store.meta("embed_model").unwrap().as_deref(), Some("hash-64"));
+        assert_eq!(store.meta("embed_dim").unwrap().as_deref(), Some("64"));
+    }
+
+    /// The hash embedder under another name: a second embedding model.
+    struct OtherModel(HashEmbedder);
+
+    impl Embedder for OtherModel {
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            self.0.embed(texts)
+        }
+        fn model(&self) -> &str {
+            "another-model"
+        }
+    }
+
+    #[test]
+    fn a_second_embedding_model_is_refused_until_the_index_is_rebuilt() {
+        // One vector space per index. A different model over the same index
+        // mixes vector spaces: retrieval is poisoned — silently, when the
+        // dimensions happen to match. The Python build refuses it at the
+        // store ("embedding model changed … Re-run with --force"); this one
+        // mixed, and then wrote the new model's name over the index.
+        let (dir, cfg, mut store, emb) = setup();
+        ingest(&cfg, &mut store, &emb, false).unwrap();
+        std::fs::write(dir.join("c.md"), "# C\n\na third document about power").unwrap();
+
+        let error = ingest(&cfg, &mut store, &OtherModel(HashEmbedder::default()), false).unwrap_err();
+        assert!(format!("{error:#}").contains("embedding model changed"), "{error:#}");
+        assert!(format!("{error:#}").contains("hash-64") && format!("{error:#}").contains("another-model"), "{error:#}");
+        // nothing was touched: the new file is not in, the old vectors still are, on record as theirs
+        assert_eq!(store.count().unwrap(), 2);
+        assert!(!store.sources().unwrap().iter().any(|s| s.ends_with("c.md")));
+        assert_eq!(store.meta("embed_model").unwrap().as_deref(), Some("hash-64"));
+
+        // --force rebuilds, and then it is the first model that no longer fits
+        let r = ingest(&cfg, &mut store, &OtherModel(HashEmbedder::default()), true).unwrap();
+        assert_eq!(r.added, 3);
+        assert_eq!(store.meta("embed_model").unwrap().as_deref(), Some("another-model"));
+        assert!(ingest(&cfg, &mut store, &emb, false).unwrap_err().to_string().contains("embedding model changed"));
+    }
+
+    /// An embedder that must not be asked for anything.
+    struct NoRequests;
+
+    impl Embedder for NoRequests {
+        fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            anyhow::bail!("made an embedding request")
+        }
+        fn model(&self) -> &str {
+            "hash-64"
+        }
+    }
+
+    #[test]
+    fn an_ingest_with_nothing_to_embed_makes_no_embedding_request() {
+        // Every ingest ended by embedding one text to learn the model's
+        // dimension — a no-op ingest too, so `loci ingest` on an unchanged
+        // index failed whenever the endpoint was down, and cost a request
+        // whenever it was up.
+        let (_dir, cfg, mut store, emb) = setup();
+        ingest(&cfg, &mut store, &emb, false).unwrap();
+        let r = ingest(&cfg, &mut store, &NoRequests, false).unwrap();
+        assert_eq!(r.skipped, 2);
     }
 }

@@ -135,6 +135,28 @@ impl Store {
         Ok(Self { conn, path })
     }
 
+    /// The embedding model every vector in this index is from — `None` while
+    /// it holds none, or when nothing ever put it on record.
+    pub fn built_with(&self) -> Result<Option<String>> {
+        Ok(if self.count()? == 0 { None } else { self.meta("embed_model")? })
+    }
+
+    /// Refuse a second embedding model over this index.
+    ///
+    /// Mixing vector spaces — another model, another dimension — poisons
+    /// retrieval, and silently when the dimensions happen to match. The
+    /// Python build guards its collection for the same reason
+    /// (`Store.ensure_embed`).
+    pub fn require_embed(&self, model: &str) -> Result<()> {
+        match self.built_with()? {
+            Some(previous) if previous != model => anyhow::bail!(
+                "embedding model changed: index was built with {previous}, config now has {model}. \
+                 Re-run with --force to rebuild the index from scratch."
+            ),
+            _ => Ok(()),
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
