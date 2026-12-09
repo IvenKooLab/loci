@@ -613,7 +613,12 @@ fn route(state: &ConsoleState, method: &str, path: &str, query: &str,
                 path_contains: body.get("in").and_then(|v| v.as_str()).map(str::to_string),
                 since: None,
             };
-            let hits = r.search(&query, &filters, k).unwrap_or_default();
+            // a search that failed did not come back empty: saying "(no
+            // results)" here blames the corpus for a dead endpoint
+            let hits = match r.search(&query, &filters, k) {
+                Ok(hits) => hits,
+                Err(e) => return (500, "application/json".into(), json!({"error": format!("{e:#}")}).to_string().into_bytes()),
+            };
 
             state.log_query(json!({
                 "label": "local", "role": "admin", "kind": "search",
@@ -645,7 +650,10 @@ fn route(state: &ConsoleState, method: &str, path: &str, query: &str,
             let embedder = state.embedder();
             let rcfg = state.retrieval_config();
             let mut r = Retriever::new(&store, embedder.as_ref(), rcfg);
-            let hits = r.search(&question, &Filters::default(), None).unwrap_or_default();
+            let hits = match r.search(&question, &Filters::default(), None) {
+                Ok(hits) => hits,
+                Err(e) => return (500, "application/json".into(), json!({"error": format!("{e:#}")}).to_string().into_bytes()),
+            };
             let text = llm_answer(&state.cfg, &question, &hits);
             state.log_query(json!({
                 "label": "local", "role": "admin", "kind": "ask",
@@ -1636,6 +1644,37 @@ mod tests {
         }
         let names = memory_files(&st);
         assert_eq!(names.len(), 16, "{names:?}");
+    }
+
+    #[test]
+    fn a_search_that_cannot_reach_the_embedder_is_an_error_not_no_results() {
+        // The result of a failed search was dropped: `unwrap_or_default()`.
+        // With the embedding endpoint down or the key wrong, every search
+        // answered 200 "(no results)" and every question "(nothing relevant
+        // in the knowledge base)" — a statement about the corpus, when the
+        // corpus was never asked. The Python console answers the error.
+        let mut st = state();
+        let (code, _, _) = memory_write(&st, json!({"text": "note about wifi retries", "title": "wifi"}));
+        assert_eq!(code, 200);
+        // configured for the real endpoint, which is not there
+        st.offline = false;
+        st.cfg.embed.api_key = "not-a-real-key".into();
+        st.cfg.embed.base_url = "http://127.0.0.1:9/v1".into();
+        st.cfg.embed.model = "text-embedding-3-small".into();
+
+        let (status, _, body) = route(&st, "POST", "/search", "", json!({"query": "wifi"}), Instant::now());
+        assert_eq!(status, 500, "{}", String::from_utf8_lossy(&body));
+        assert!(!body.is_empty() && !String::from_utf8_lossy(&body).contains("no results"));
+
+        let (status, _, body) = route(&st, "POST", "/ask", "", json!({"question": "wifi"}), Instant::now());
+        assert_eq!(status, 500, "{}", String::from_utf8_lossy(&body));
+        assert!(!String::from_utf8_lossy(&body).contains("nothing relevant"));
+
+        // offline, the same search works: the corpus does have the note
+        st.offline = true;
+        let (status, _, body) = route(&st, "POST", "/search", "", json!({"query": "wifi"}), Instant::now());
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(json_body(&body)["hits"].as_array().unwrap().len(), 1);
     }
 
     // ---- the wire format ----
