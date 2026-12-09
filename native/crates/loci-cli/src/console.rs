@@ -1136,14 +1136,24 @@ fn memory_delete(state: &ConsoleState, name: &str) -> (u16, String, Vec<u8>) {
         return (404, "application/json".into(), json!({"error": "not found"}).to_string().into_bytes());
     };
     let trash = state.memories.join(".trash");
-    std::fs::create_dir_all(&trash).ok();
+    // a delete that did not move the note is not a delete: say so, before
+    // the note leaves the index and the console is told "trashed"
+    let failed = |what: &str, e: std::io::Error| {
+        (500, "application/json".into(),
+         json!({"error": format!("cannot {what}: {e}")}).to_string().into_bytes())
+    };
+    if let Err(e) = std::fs::create_dir_all(&trash) {
+        return failed("make .trash", e);
+    }
     let mut dest = trash.join(p.file_name().unwrap_or_default());
     let mut n = 2;
     while dest.exists() {
         dest = trash.join(format!("{}-{n}.md", p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()));
         n += 1;
     }
-    std::fs::rename(&p, &dest).ok();
+    if let Err(e) = std::fs::rename(&p, &dest) {
+        return failed("move the note to .trash", e);
+    }
     if let Ok(store) = Store::open(&state.db) {
         let _ = store.delete_source(&p.to_string_lossy());
     }
@@ -1415,6 +1425,30 @@ mod tests {
         assert_eq!(v["file"], json!("up-test.md"));
         assert!(st.uploads.join("up-test.md").is_file());
         assert_eq!(v["bytes"], 12);
+    }
+
+    #[test]
+    fn a_delete_that_could_not_move_the_note_does_not_report_success() {
+        // `.trash` could not be made (a file of that name is in the way).
+        // The rename failed and was ignored: the note stayed on disk, left
+        // the index, and the console was told "trashed".
+        let st = state();
+        let (code, _, body) = memory_write(&st, json!({"text": "still here", "title": "note"}));
+        assert_eq!(code, 200);
+        let name = Path::new(json_body(&body)["path"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        std::fs::write(st.memories.join(".trash"), "a file where the directory goes").unwrap();
+
+        let (code, _, body) = memory_delete(&st, &name);
+        assert_eq!(code, 500, "{}", String::from_utf8_lossy(&body));
+        assert!(st.memories.join(&name).is_file(), "the note is still on disk");
+        let store = Store::open(&st.db).unwrap();
+        let indexed: Vec<String> = store.all_texts().unwrap().into_iter().map(|(_, t)| t).collect();
+        assert!(indexed.iter().any(|t| t.contains("still here")), "still searchable: {indexed:?}");
+        assert!(!st.memories.join(".trash").is_dir() || std::fs::read_dir(st.memories.join(".trash")).unwrap().next().is_none());
     }
 
     // ---- cross-site requests, through `handle` on a real socket ----
