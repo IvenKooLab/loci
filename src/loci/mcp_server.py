@@ -510,9 +510,28 @@ class Brain:
 
     # ---- exact-key state: task snapshots, entity records -------------
 
+    def _load_cfg(self):
+        """config.load() on its own — no pipeline. None when the file cannot
+        be read; diagnosing that is `_ensure`'s job, so a failure here is not
+        cached (the next call, or any index tool, tries again)."""
+        if self._cfg is None:
+            try:
+                self._cfg = config.load()
+            except Exception:
+                return None
+        return self._cfg
+
     def _state_cfg(self):
-        return self._cfg if self._cfg is not None else __import__(
-            "loci.config", fromlist=["Config"]).Config()
+        """The config the key-value tools read paths from.
+
+        State and memory-health need no embedder, so they skip `_ensure()` —
+        and nothing had loaded the config when one of them was the FIRST call
+        of a session. The bare `Config()` they fell back to has blank
+        sections: `brain_state_save` wrote to `<cwd>/state`, answered
+        "saved", and the next `brain_state_get` — after any index tool loaded
+        the real config — looked in the instance directory: "(no task/8f3c)"."""
+        cfg = self._load_cfg()
+        return cfg if cfg is not None else config.bare()
 
     def state_save(self, type_: str, key: str, data) -> str:
         from loci import state as state_mod

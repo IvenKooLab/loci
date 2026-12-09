@@ -75,6 +75,47 @@ class Config:
             raise SystemExit("Missing configuration:\n  " + "\n  ".join(problems))
 
 
+def _anchor_at(cfg: Config, base: Path) -> None:
+    """Resolve the instance's relative runtime paths against LOCI_HOME."""
+    # anchor relative runtime paths at LOCI_HOME so the same config works
+    # from any cwd (chroma/store resolve against cwd otherwise)
+    for section in ("store", "memories", "wiki", "state"):
+        v = getattr(cfg, section).get("path")
+        if v and not Path(v).expanduser().is_absolute():
+            getattr(cfg, section)["path"] = str((base / v).resolve())
+    # `icons` and `query_log` are also runtime files: without anchoring,
+    # a relative query_log follows the *process cwd* instead of the
+    # instance, so two instances launched from different shells silently
+    # write their query history into different places — the exact bug the
+    # "which LOCI_HOME did Codex hit?" query log exists to diagnose.
+    for key in ("icons", "query_log"):
+        v = cfg.http.get(key)
+        if v and not Path(v).expanduser().is_absolute():
+            cfg.http[key] = str((base / v).resolve())
+    for s in cfg.sources:
+        v = s.get("path")
+        if isinstance(v, str) and v and not Path(v).expanduser().is_absolute():
+            s["path"] = str((base / v).expanduser().resolve())
+
+
+def bare() -> Config:
+    """The defaults with no config file behind them, anchored the way `load`
+    anchors them.
+
+    For callers that must keep working while config.toml cannot be read —
+    malformed, or unreadable. They used to fall back to an empty `Config()`:
+    every section blank, so relative paths resolved against the process cwd
+    instead of LOCI_HOME and whatever they wrote landed beside whatever
+    directory the server happened to start in."""
+    cfg = Config()
+    for section, values in DEFAULTS.items():
+        getattr(cfg, section).update(values)
+    home = os.environ.get("LOCI_HOME")
+    if home:
+        _anchor_at(cfg, Path(home).expanduser())
+    return cfg
+
+
 def load(path: str = "config.toml") -> Config:
     cfg = Config()
     for section, values in DEFAULTS.items():
@@ -114,25 +155,7 @@ def load(path: str = "config.toml") -> Config:
               f"(first run: cp config.example.toml config.toml)", file=sys.stderr)
 
     if base is not None:
-        # anchor relative runtime paths at LOCI_HOME so the same config works
-        # from any cwd (chroma/store resolve against cwd otherwise)
-        for section in ("store", "memories", "wiki", "state"):
-            v = getattr(cfg, section).get("path")
-            if v and not Path(v).expanduser().is_absolute():
-                getattr(cfg, section)["path"] = str((base / v).resolve())
-        # `icons` and `query_log` are also runtime files: without anchoring,
-        # a relative query_log follows the *process cwd* instead of the
-        # instance, so two instances launched from different shells silently
-        # write their query history into different places — the exact bug the
-        # "which LOCI_HOME did Codex hit?" query log exists to diagnose.
-        for key in ("icons", "query_log"):
-            v = cfg.http.get(key)
-            if v and not Path(v).expanduser().is_absolute():
-                cfg.http[key] = str((base / v).resolve())
-        for s in cfg.sources:
-            v = s.get("path")
-            if isinstance(v, str) and v and not Path(v).expanduser().is_absolute():
-                s["path"] = str((base / v).expanduser().resolve())
+        _anchor_at(cfg, base)
 
     # generated/curated directories (memories, wiki) are always part of the
     # index (cross-session, cross-IDE memory + consolidated wiki pages) —
