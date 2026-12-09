@@ -155,6 +155,12 @@ pub fn import(
                 ), exported = exported, want = want);
             }
         }
+        // …and it must match the index the export lands in. That was never
+        // looked at: into an index built --offline, an export of the
+        // configured model went in beside the hash embedder's vectors.
+        if let Some(exported) = report.embed_model.as_deref() {
+            store.require_embed(exported)?;
+        }
     }
 
     for source in order {
@@ -291,6 +297,37 @@ mod tests {
         assert!(msg.contains("embedding model"), "{msg}");
         // nothing was written
         assert_eq!(store.count().unwrap(), 0);
+    }
+
+    #[test]
+    fn an_import_does_not_mix_into_an_index_of_another_model() {
+        // The export was checked against the config, never against the index
+        // it lands in. Into an index built --offline — the hash embedder's —
+        // an export of the configured model went in beside its vectors, and
+        // the index was restamped as that model's.
+        let dir = temp();
+        let store = store_at(&dir);
+        let (chunks, chashes, vectors) = (
+            vec![("old".to_string(), String::new())],
+            vec!["c".to_string()],
+            vec![vec![1.0, 0.0, 0.0]],
+        );
+        store.upsert_source(&SourceWrite {
+            source: "/old.md", file_hash: "h", mtime: 0.0, tags: "",
+            chunks: &chunks, chashes: &chashes, vectors: &vectors, links: &[],
+        }).unwrap();
+        store.set_meta("embed_model", "hash-64").unwrap();
+
+        let path = export_with(&dir, "text-embedding-3-small", 3);
+        let err = import(&store, &path, Some("text-embedding-3-small"), false).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("embedding model changed"), "{msg}");
+        assert_eq!(store.count().unwrap(), 1, "nothing was written");
+        assert_eq!(store.meta("embed_model").unwrap().as_deref(), Some("hash-64"));
+
+        // --force is the user's call, as it is for an ingest
+        import(&store, &path, Some("text-embedding-3-small"), true).unwrap();
+        assert_eq!(store.count().unwrap(), 4);
     }
 
     #[test]
