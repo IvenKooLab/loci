@@ -176,7 +176,8 @@ pub fn serve_bound(root: PathBuf, listener: TcpListener, mut cfg: Config,
         });
     }
 
-    let report = ingest(&cfg, &mut Store::open(&db)?, embedder.as_ref(), false)?;
+    let report = ingest(&ingest_config(&cfg, &memories, &uploads), &mut Store::open(&db)?,
+                        embedder.as_ref(), false)?;
     let chunks_total = store.count()?;
 
     let url = format!("http://127.0.0.1:{port}/ui");
@@ -759,7 +760,9 @@ fn route(state: &ConsoleState, method: &str, path: &str, query: &str,
                 Err(e) => return (500, "application/json".into(), json!({"error": format!("{e:#}")}).to_string().into_bytes()),
             };
             let embedder = state.embedder();
-            let r = ingest(&state.cfg, &mut store, embedder.as_ref(), body.get("force").and_then(|v| v.as_bool()).unwrap_or(false));
+            let r = ingest(&ingest_config(&state.cfg, &state.memories, &state.uploads),
+                           &mut store, embedder.as_ref(),
+                           body.get("force").and_then(|v| v.as_bool()).unwrap_or(false));
             match r {
                 Ok(rep) => {
                     state.log_audit("ingest", &format!("{} added / {} updated", rep.added, rep.updated));
@@ -807,6 +810,35 @@ fn route(state: &ConsoleState, method: &str, path: &str, query: &str,
 
         _ => (404, "application/json".into(), json!({"error": "not found"}).to_string().into_bytes()),
     }
+}
+
+/// The config an ingest of this console runs with: the configured sources,
+/// and the two directories the console itself files things in — notes and
+/// uploads. An ingest prunes whatever is in the index and under no source, so
+/// with a config that lists sources of its own every note made here left the
+/// index on the next ingest — the button, or the next start-up — after
+/// having been "searchable now".
+fn ingest_config(cfg: &Config, memories: &Path, uploads: &Path) -> Config {
+    let mut cfg = cfg.clone();
+    for dir in [memories, uploads] {
+        let inside = |source: &loci_core::config::SourceConfig| {
+            match (std::fs::canonicalize(dir), std::fs::canonicalize(&source.path)) {
+                (Ok(dir), Ok(root)) => dir.starts_with(root),
+                // not there (yet): compare as written
+                _ => dir.starts_with(Path::new(&source.path)),
+            }
+        };
+        // a directory that does not exist yet holds nothing to keep — and an
+        // ingest refuses a source it cannot read
+        if dir.is_dir() && !cfg.sources.iter().any(inside) {
+            cfg.sources.push(loci_core::config::SourceConfig {
+                path: dir.to_string_lossy().to_string(),
+                chunk_size: None,
+                chunk_overlap: None,
+            });
+        }
+    }
+    cfg
 }
 
 fn store_per_source(state: &ConsoleState) -> Vec<(String, usize)> {
@@ -1863,6 +1895,39 @@ mod tests {
         assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
         assert!(json_body(&body)["hits"].as_array().unwrap().is_empty(),
                 "the deleted note is back: {}", String::from_utf8_lossy(&body));
+    }
+
+    #[test]
+    fn notes_made_in_the_console_survive_an_ingest() {
+        // Ingest prunes whatever is in the index and under no source. A note
+        // made here lives in the corpus root's `memories/`, which is a source
+        // only when the config lists none of its own: with a config that
+        // does, "ingest" — the button, or the next start-up — took every note
+        // and upload out of the index. "searchable now", until then.
+        let outside = std::env::temp_dir().join(format!("loci-console-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("doc.md"), "a document about wifi").unwrap();
+        let mut st = state();
+        st.cfg.sources = vec![loci_core::config::SourceConfig {
+            path: outside.to_string_lossy().to_string(), chunk_size: None, chunk_overlap: None }];
+        let (code, _, body) = remember_write(&st, json!({"text": "my own note about retry budgets", "title": "retry"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let data = base64::engine::general_purpose::STANDARD.encode("an uploaded note about backoff");
+        let (code, _, body) = upload(&st, json!({"name": "backoff.md", "data": data}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+
+        let (code, _, body) = route(&st, "POST", "/ingest", "", json!({}), Instant::now());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        for (made_in, word) in [("memories", "budgets"), ("uploads", "backoff")] {
+            let (code, _, body) = route(&st, "POST", "/search", "", json!({"query": word}), Instant::now());
+            assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+            let found = json_body(&body);
+            let hits = found["hits"].as_array().unwrap();
+            assert!(hits.iter().any(|h| h["source"].as_str().unwrap().contains(made_in)),
+                    "{word} lost after ingest: {hits:?}");
+        }
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     // ---- what a new note's frontmatter is made of ----
