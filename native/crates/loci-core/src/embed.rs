@@ -36,7 +36,39 @@ struct EmbedResponse {
 
 #[derive(Deserialize)]
 struct EmbedDatum {
+    /// The position of the input this vector is for. Some endpoints answer
+    /// out of order; an endpoint that names none is taken in its own order.
+    #[serde(default)]
+    index: Option<usize>,
     embedding: Vec<f32>,
+}
+
+/// The endpoint's vectors in the order the inputs were asked for.
+///
+/// Some OpenAI-compatible endpoints answer with `data` out of order, and the
+/// vectors used to be taken as they came — landing on the wrong chunks,
+/// silently, index-wide. Too few came back just as quietly and left the
+/// rest empty, and a zero vector matches nothing.
+fn in_asked_order(data: Vec<EmbedDatum>, asked: usize) -> Result<Vec<Vec<f32>>> {
+    if data.len() != asked {
+        anyhow::bail!("embedding endpoint returned {} vectors for {} inputs", data.len(), asked);
+    }
+    if data.iter().all(|d| d.index.is_none()) {
+        return Ok(data.into_iter().map(|d| d.embedding).collect());
+    }
+    let mut slots: Vec<Option<Vec<f32>>> = vec![None; asked];
+    for EmbedDatum { index, embedding } in data {
+        let Some(i) = index else {
+            anyhow::bail!("embedding endpoint named an index for some vectors and not others");
+        };
+        let Some(slot) = slots.get_mut(i) else {
+            anyhow::bail!("embedding endpoint returned bad index {i} for {asked} inputs");
+        };
+        if slot.replace(embedding).is_some() {
+            anyhow::bail!("embedding endpoint returned index {i} twice for {asked} inputs");
+        }
+    }
+    Ok(slots.into_iter().map(|s| s.expect("every index was named once")).collect())
 }
 
 pub trait Embedder: Send + Sync {
@@ -83,7 +115,7 @@ impl Embedder for HttpEmbedder {
                 .context("embedding endpoint rejected the request")?
                 .json::<EmbedResponse>()
                 .context("parse embedding response")?;
-            out.extend(resp.data.into_iter().map(|d| d.embedding));
+            out.extend(in_asked_order(resp.data, input.len())?);
         }
         Ok(out)
     }
@@ -152,8 +184,79 @@ mod tests {
     #[test]
     fn hash_embedder_separates_unrelated_text() {
         let e = HashEmbedder::default();
-        let v = e.embed(&["alpha beta".into(), "zzz unrelated".into()]).unwrap();
+        let v = e.embed(&["alpha beta".to_string(), "zzz unrelated".to_string()]).unwrap();
         let dot: f32 = v[0].iter().zip(&v[1]).map(|(a, b)| a * b).sum();
         assert!(dot.abs() < 0.5, "dot={dot}");
+    }
+
+    /// An OpenAI-compatible endpoint that answers every request with `body`.
+    /// Returns its base URL.
+    fn endpoint_returning(body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://127.0.0.1:{}/v1", listener.local_addr().unwrap().port());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 8192];
+                let mut seen = 0;
+                while !buf[..seen].windows(4).any(|w| w == b"\r\n\r\n") && seen < buf.len() {
+                    match stream.read(&mut buf[seen..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => seen += n,
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+        base
+    }
+
+    fn embedder_at(base: String) -> HttpEmbedder {
+        HttpEmbedder::new(EmbedConfig {
+            base_url: base,
+            api_key: "k".into(),
+            model: "m".into(),
+            batch: 16,
+        }).unwrap()
+    }
+
+    #[test]
+    fn vectors_are_put_back_in_the_order_they_were_asked_for() {
+        // Some OpenAI-compatible endpoints answer with `data` out of order.
+        // The vectors were taken as they came and landed on the wrong
+        // chunks — silently, index-wide. The Python build reassembles by
+        // `index` ("reproduced with a shuffled mock"); this one did not.
+        let base = endpoint_returning(
+            r#"{"data":[{"index":1,"embedding":[0.0,1.0]},{"index":0,"embedding":[1.0,0.0]}]}"#);
+        let e = embedder_at(base);
+        let v = e.embed(&["first".to_string(), "second".to_string()]).unwrap();
+        assert_eq!(v[0], vec![1.0, 0.0], "the vector of input 0");
+        assert_eq!(v[1], vec![0.0, 1.0], "the vector of input 1");
+    }
+
+    #[test]
+    fn an_answer_that_does_not_line_up_with_the_request_is_refused() {
+        // Too few vectors left the rest silently empty (a zero vector matches
+        // nothing); a repeated or unknown index is not an answer to anything.
+        for body in [
+            r#"{"data":[{"index":0,"embedding":[1.0,0.0]}]}"#,
+            r#"{"data":[{"index":0,"embedding":[1.0,0.0]},{"index":0,"embedding":[0.0,1.0]}]}"#,
+            r#"{"data":[{"index":0,"embedding":[1.0,0.0]},{"index":5,"embedding":[0.0,1.0]}]}"#,
+            r#"{"data":[{"index":0,"embedding":[1.0,0.0]},{"embedding":[0.0,1.0]}]}"#,
+        ] {
+            let e = embedder_at(endpoint_returning(body));
+            let out = e.embed(&["first".to_string(), "second".to_string()]);
+            assert!(out.is_err(), "{body}: {out:?}");
+        }
+        // an endpoint that names no indices is taken in its own order
+        let e = embedder_at(endpoint_returning(
+            r#"{"data":[{"embedding":[1.0,0.0]},{"embedding":[0.0,1.0]}]}"#));
+        assert_eq!(e.embed(&["first".to_string(), "second".to_string()]).unwrap().len(), 2);
     }
 }
