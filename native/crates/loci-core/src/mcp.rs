@@ -33,12 +33,19 @@ impl McpServer {
     }
 
     /// Serve until stdin closes. Each line is one JSON-RPC message.
-    pub fn serve(&mut self, input: impl BufRead, mut out: impl Write) -> Result<()> {
-        for line in input.lines() {
-            let line = match line {
-                Ok(l) => l,
-                Err(_) => break,
-            };
+    pub fn serve(&mut self, mut input: impl BufRead, mut out: impl Write) -> Result<()> {
+        // Bytes, not lines(): on a byte that is not UTF-8 lines() yields Err,
+        // and the loop then stopped — the process exited 0 having said
+        // nothing, and every request after that byte went unanswered. One
+        // bad line is a parse error like any other; it is answered and
+        // serving continues. Undecodable bytes become U+FFFD.
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            if input.read_until(b'\n', &mut buf)? == 0 {
+                break;                                  // end of input
+            }
+            let line = String::from_utf8_lossy(&buf);
             if line.trim().is_empty() {
                 continue;
             }
@@ -695,5 +702,23 @@ mod tests {
         }));
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("index is empty"), "{text}");
+    }
+
+    #[test]
+    fn a_line_that_is_not_utf8_is_a_parse_error_not_the_end_of_the_session() {
+        // One bad byte made the read loop stop: the process exited 0 having
+        // said nothing, and the ping after it was never answered.
+        let mut s = server();
+        let mut input: Vec<u8> = b"\xff\xfe garbage \xc3\x28\n".to_vec();
+        input.extend_from_slice(
+            format!("{}\n", json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).as_bytes(),
+        );
+        let mut out = Vec::new();
+        s.serve(std::io::Cursor::new(input), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].contains("-32700"), "{text}");
+        assert!(lines[1].contains("\"id\":1") && lines[1].contains("result"), "{text}");
     }
 }
