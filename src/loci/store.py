@@ -23,6 +23,14 @@ from loci import bm25_cache
 _CLIENTS: dict[str, chromadb.PersistentClient] = {}
 _CLIENTS_LOCK = threading.Lock()
 
+# A write is a delete and then an add, and nothing may come between the two.
+# Two threads indexing one file — an edit arriving while the one before it is
+# still being indexed — both deleted before either added, and Chroma keeps the
+# first of two chunks that share an id without a word: the later text never
+# reached the index and nothing said so. The collection is one per process
+# (see `_client_for`), so one lock for the process is the right size.
+_WRITE_LOCK = threading.Lock()
+
 
 def _client_for(path: str) -> chromadb.PersistentClient:
     key = str(Path(path).expanduser().resolve())
@@ -131,14 +139,15 @@ class Store:
         chunks — they let future re-indexes reuse vectors for unchanged chunks."""
         if chashes is None:
             chashes = [""] * len(chunks)
-        self.delete_file(path)
-        self.collection.add(
-            ids=[f"{path}::{i}" for i in range(len(chunks))],
-            documents=[c["text"] for c in chunks], embeddings=vectors,
-            metadatas=[{"source": path, "hash": file_hash, "chunk": i,
-                        "section": c.get("section", ""), "tags": tags,
-                        "links": links, "mtime": mtime, "chash": chashes[i]}
-                       for i, c in enumerate(chunks)])
+        with _WRITE_LOCK:
+            self.delete_file(path)
+            self.collection.add(
+                ids=[f"{path}::{i}" for i in range(len(chunks))],
+                documents=[c["text"] for c in chunks], embeddings=vectors,
+                metadatas=[{"source": path, "hash": file_hash, "chunk": i,
+                            "section": c.get("section", ""), "tags": tags,
+                            "links": links, "mtime": mtime, "chash": chashes[i]}
+                           for i, c in enumerate(chunks)])
         bm25_cache.bump(self.path)
 
     def dump(self, path: str) -> dict:
