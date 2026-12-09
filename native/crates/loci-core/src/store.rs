@@ -75,7 +75,30 @@ impl Store {
             std::fs::create_dir_all(dir).with_context(|| format!("create {dir:?}"))?;
         }
         let conn = Connection::open(&path).context("open store")?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // WAL lets readers and a writer work at once. Switching a fresh file
+        // to it takes a lock the busy handler is not asked about, so a
+        // second connection opening a brand-new index at the same moment
+        // got "database is locked" on the spot. Ask first — an index that is
+        // already WAL needs nothing — and take the switch of whoever won.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let mode: String = conn
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .context("read journal_mode")?;
+            if mode.eq_ignore_ascii_case("wal") {
+                break;
+            }
+            let switched = conn.pragma_update(None, "journal_mode", "WAL");
+            let busy = matches!(&switched,
+                Err(rusqlite::Error::SqliteFailure(f, _)) if f.code == rusqlite::ErrorCode::DatabaseBusy);
+            match switched {
+                Ok(()) => break,
+                Err(_) if busy && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) => return Err(e).context("set journal_mode"),
+            }
+        }
         conn.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS chunks (
@@ -108,7 +131,7 @@ impl Store {
                 val TEXT NOT NULL
             );
             "#,
-        )?;
+        ).context("make the schema")?;
         Ok(Self { conn, path })
     }
 
@@ -397,23 +420,97 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn store() -> Store {
+    /// A directory no test has used before.
+    fn fresh_dir(what: &str) -> PathBuf {
         // unique per call: tests in one binary run concurrently, and a shared
         // path made them see each other's rows
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "loci-store-{}-{}",
+            "loci-{what}-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        Store::open(dir.join("index.db")).unwrap()
+        dir
+    }
+
+    fn store() -> Store {
+        Store::open(fresh_dir("store").join("index.db")).unwrap()
     }
 
     fn vec(v: &[f32]) -> Vec<f32> {
         let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
         if n == 0.0 { v.to_vec() } else { v.iter().map(|x| x / n).collect() }
+    }
+
+    #[test]
+    fn a_new_index_opened_from_several_threads_at_once_opens_for_all_of_them() {
+        // The first open of a fresh file switches it to WAL, and that switch
+        // takes a lock the busy handler is not asked about. Opened from
+        // several threads at once — two agent sessions starting on a new
+        // LOCI_HOME — every connection but the one that switched it failed
+        // on the spot: "database is locked".
+        for _ in 0..8 {
+            let db = fresh_dir("open").join("index.db");   // does not exist yet
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+            let handles: Vec<_> = (0..16)
+                .map(|_| {
+                    let db = db.clone();
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        Store::open(&db).map(|_| ())
+                    })
+                })
+                .collect();
+            for h in handles {
+                h.join().unwrap().expect("opened");
+            }
+            let mode: String = Connection::open(&db).unwrap()
+                .pragma_query_value(None, "journal_mode", |r| r.get(0)).unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+        }
+    }
+
+    #[test]
+    fn a_second_writer_waits_for_its_turn_instead_of_failing() {
+        // The console opens the store for every request, so writes from
+        // several connections overlap as a matter of course: they wait for
+        // the lock (SQLite's busy handler) and all of them land.
+        let s = store();
+        let db = s.path().to_path_buf();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let db = db.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for round in 0..12 {
+                        let store = Store::open(&db)?;
+                        let chunks = vec![(format!("doc {i} {round}"), String::new())];
+                        let (source, other) = (format!("/doc-{i}.md"), format!("/other-{i}.md"));
+                        // as the console does it: read first (the vectors to
+                        // reuse), embed, then write
+                        store.reuse_map(&source)?;
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        store.upsert_source(&SourceWrite {
+                            source: &source, file_hash: "h", mtime: 0.0, tags: "",
+                            chunks: &chunks, chashes: &["c".to_string()],
+                            vectors: &[vec(&[1.0, 0.0])], links: &[],
+                        })?;
+                        store.delete_source(&other)?;
+                        store.set_meta(&format!("key-{i}"), "v")?;
+                    }
+                    Ok::<(), anyhow::Error>(())
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap().expect("every write went through");
+        }
+        assert_eq!(s.count().unwrap(), 8);
     }
 
     #[test]
