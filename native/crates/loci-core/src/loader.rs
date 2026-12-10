@@ -290,16 +290,25 @@ fn under_canonical(source: &str, root: &str) -> bool {
 
 /// How many of `per_source` — chunk counts by source path — came from `root`
 /// itself or from something below it.
-///
-/// Only `root` is resolved. A source in the index is stored in its canonical
-/// spelling — the scanner, the console and the import all write it so — and
-/// resolving every one of them again is a syscall per indexed file on each
-/// request that shows the Sources tab.
 pub fn chunks_under(per_source: &[(String, usize)], root: &str) -> usize {
-    let root = canonical_spelling(root);
+    chunks_under_any(per_source, [root])
+}
+
+/// The same over several roots: a chunk is the harness's once, whichever of
+/// its roots it is under — and though it be under two of them.
+///
+/// Only the roots are resolved. A source in the index is stored in its
+/// canonical spelling — the scanner, the console and the import all write it
+/// so — and resolving every one of them again is a syscall per indexed file
+/// on each request that shows the Sources tab.
+pub fn chunks_under_any<'a>(
+    per_source: &[(String, usize)],
+    roots: impl IntoIterator<Item = &'a str>,
+) -> usize {
+    let roots: Vec<String> = roots.into_iter().map(canonical_spelling).collect();
     per_source
         .iter()
-        .filter(|(source, _)| under_canonical(source, &root))
+        .filter(|(source, _)| roots.iter().any(|root| under_canonical(source, root)))
         .map(|(_, n)| *n)
         .sum()
 }

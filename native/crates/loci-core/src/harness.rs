@@ -560,12 +560,12 @@ pub fn stats(
     let mut out = Vec::new();
     for h in harnesses {
         let files = memory_files(h);
-        // the root's own chunks, and only those: see loader::source_under
-        let chunks: usize = h
-            .roots
-            .iter()
-            .map(|r| crate::loader::chunks_under(&per_source, &root_prefix(r)))
-            .sum();
+        // the roots' own chunks, and only those — each once: see
+        // loader::source_under
+        let chunks = crate::loader::chunks_under_any(
+            &per_source,
+            h.roots.iter().map(|r| root_prefix(r)).collect::<Vec<_>>().iter().map(String::as_str),
+        );
         let mut chars = 0u64;
         let mut last: Option<f64> = None;
         for f in &files {
@@ -915,6 +915,11 @@ mod tests {
         // …and through a symlink of its own
         let by_link = rows(vec![dir.join("again").to_str().unwrap()]);
         assert_eq!((by_link.files, by_link.chunks), (1, 2), "through a symlink");
+        // two roots that meet: the chunks are the harness's once, not once per
+        // root (the note itself is listed under each root's spelling, which is
+        // how the Python build lists it too)
+        let both = rows(vec![mini.to_str().unwrap(), dir.join("again").to_str().unwrap()]);
+        assert_eq!(both.chunks, 2, "the chunks were counted once per root");
     }
 
     #[test]
