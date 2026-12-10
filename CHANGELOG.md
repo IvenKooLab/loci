@@ -132,7 +132,9 @@
   all; a `k` too large for the machine overflowed and killed the process;
   `prompts/get` without its topic rendered a prompt nobody asked for; a
   resource URI with a loose `%` in front of a multi-byte character panicked
-  and ended the session
+  and ended the session; an unconfigured instance answered `brain_ingest`
+  with "ingest done: 0 added" and `brain_search` with "(no results)", where
+  the Python build says it is not configured and what to do about it
 - **The console's notes**: an edit saved in the editor was thrown away (the
   old body was indexed again and the save answered 200); a title and tags
   were spliced into the frontmatter bare, so a tag with a comma split in two
@@ -169,7 +171,10 @@
   chunk per character, and a size below 1 indexed nothing
 - **Harness**: "last update" was two months off (the same 30-day months the
   Memories tab had); a root written as a bare glob (`*.md`) matched nothing,
-  and one starting with a multi-byte character panicked the process
+  and one starting with a multi-byte character panicked the process; the
+  scan went into hidden directories (`.trash`, `.obsidian`) and counted `._`
+  sidecars and `~$` lock files where the Python build leaves them out, and
+  missed `NOTE.MD`; a root using `?` or `[…]` matched nothing
 - **`loci doctor --offline`** printed `✓ embed endpoint reachable` for an
   endpoint it had never talked to
 
