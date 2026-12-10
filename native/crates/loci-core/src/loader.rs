@@ -67,6 +67,28 @@ pub fn parse_frontmatter(text: &str) -> (String, String) {
     (meta_lines.join("\n"), body)
 }
 
+/// Drop a trailing YAML comment: a `#` that opens the value or follows
+/// whitespace, outside quotes. `title: C# notes` and a URL fragment are not
+/// comments and stay — the rule the Python build's reader goes by.
+///
+/// The comment used to become part of the value: `tags: [a, b]  # why` read
+/// back as two tags, `[a` and `b]  # why`.
+pub fn strip_yaml_comment(value: &str) -> String {
+    let mut quote: Option<char> = None;
+    for (i, ch) in value.char_indices() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch == '#' && (i == 0 || value[..i].ends_with(char::is_whitespace)) {
+            return value[..i].trim_end().to_string();
+        }
+    }
+    value.to_string()
+}
+
 /// `tags: [a, b]` or `tags: a, b` -> "a,b".
 pub fn tags_of(frontmatter: &str) -> String {
     for line in frontmatter.lines() {
@@ -74,7 +96,8 @@ pub fn tags_of(frontmatter: &str) -> String {
         if key.trim() != "tags" {
             continue;
         }
-        let value = value.trim();
+        let stripped = strip_yaml_comment(value.trim());
+        let value = stripped.as_str();
         let inner = value
             .strip_prefix('[')
             .and_then(|v| v.strip_suffix(']'))
@@ -468,6 +491,26 @@ mod tests {
         let cfg = crate::config::Config::load_from(&path, None).unwrap();
         assert_eq!(cfg.sources[0].path, "/notes");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_trailing_comment_is_not_part_of_a_frontmatter_value() {
+        // `tags: [a, b]  # why` — YAML reads the list and stops at the
+        // comment. This reader took the comment for part of the value: the
+        // brackets then did not close it, and the tags came back as `[a`
+        // and `b]  # why`.
+        let (fm, _) = parse_frontmatter("---\ntags: [a, b]  # why these\n---\nbody");
+        assert_eq!(tags_of(&fm), "a,b", "{fm:?}");
+        let (fm, _) = parse_frontmatter("---\ntags: a, b # why\n---\nbody");
+        assert_eq!(tags_of(&fm), "a,b", "{fm:?}");
+
+        // a `#` that is part of the value stays: `C#`, a URL fragment, a quoted one
+        assert_eq!(strip_yaml_comment("C# notes"), "C# notes");
+        assert_eq!(strip_yaml_comment("https://x.io/#anchor"), "https://x.io/#anchor");
+        assert_eq!(strip_yaml_comment("\"Draft #2\""), "\"Draft #2\"");
+        assert_eq!(strip_yaml_comment("'say #1'  # real comment"), "'say #1'");
+        // one that opens the value
+        assert_eq!(strip_yaml_comment("# whole value"), "");
     }
 
     #[test]

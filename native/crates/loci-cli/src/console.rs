@@ -960,7 +960,8 @@ fn list_memories(state: &ConsoleState) -> Vec<Value> {
             let title = if head.starts_with("---") {
                 head.lines()
                     .find(|l| l.starts_with("title:"))
-                    .map(|l| shown_title(l.strip_prefix("title:").unwrap_or("")))
+                    .map(|l| shown_title(&loader::strip_yaml_comment(
+                        l.strip_prefix("title:").unwrap_or(""))))
                     .unwrap_or_default()
             } else {
                 String::new()
@@ -1942,6 +1943,35 @@ mod tests {
         let (code, _, body) = memory_delete(&st, "NOTE.MD");
         assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
         assert!(!st.memories.join("NOTE.MD").exists());
+    }
+
+    #[test]
+    fn a_trailing_comment_is_not_part_of_a_title_in_the_listing() {
+        // Hand-written, `title: Draft #2` has a comment in it — YAML stops
+        // the value before the `#`, and the Python console lists the note as
+        // "Draft". This listing showed "Draft #2", a title no other reader
+        // of the file would find. Written by this console the title is
+        // quoted, and reads back whole.
+        let st = state();
+        for (name, text) in [
+            ("bare.md", "---\ntitle: Draft #2\n---\nbody"),
+            ("quoted.md", "---\ntitle: \"Draft #2\"\n---\nbody"),
+            ("url.md", "---\ntitle: https://x.io/#a\n---\nbody"),
+            ("csharp.md", "---\ntitle: C# notes\n---\nbody"),
+        ] {
+            std::fs::write(st.memories.join(name), text).unwrap();
+        }
+        let (code, _, body) = route(&st, "GET", "/memories", "", json!({}), Instant::now());
+        assert_eq!(code, 200);
+        let title = |name: &str| {
+            json_body(&body)["memories"].as_array().unwrap().iter()
+                .find(|m| m["name"] == name).map(|m| m["title"].as_str().unwrap().to_string())
+                .unwrap_or_else(|| panic!("{name} is listed"))
+        };
+        assert_eq!(title("bare.md"), "Draft");
+        assert_eq!(title("quoted.md"), "Draft #2");
+        assert_eq!(title("url.md"), "https://x.io/#a");
+        assert_eq!(title("csharp.md"), "C# notes");
     }
 
     #[test]
