@@ -289,15 +289,23 @@ impl Config {
         PathBuf::from(&self.store.path)
     }
 
-    /// Problems worth refusing to start for, in the order a user hits them.
-    pub fn validate(&self) -> Vec<String> {
-        let mut problems = Vec::new();
+    /// What the index cannot be built without: the embedding key, and a
+    /// source. The Python build answers every index-backed tool with its
+    /// setup guidance while any of these is missing.
+    pub fn missing_for_index(&self) -> Vec<String> {
+        let mut missing = Vec::new();
         if self.embed.api_key.is_empty() {
-            problems.push("embed.api_key is not set (config.toml or BRAIN_EMBED_API_KEY)".to_string());
+            missing.push("embed.api_key is not set (config.toml or BRAIN_EMBED_API_KEY)".to_string());
         }
         if self.sources.is_empty() && self.harness.is_empty() {
-            problems.push("no sources configured — add at least one [[sources]] directory".to_string());
+            missing.push("no sources configured — add at least one [[sources]] directory".to_string());
         }
+        missing
+    }
+
+    /// Problems worth refusing to start for, in the order a user hits them.
+    pub fn validate(&self) -> Vec<String> {
+        let mut problems = self.missing_for_index();
         if Tokenizer::from_name(&self.bm25.tokenizer).is_none() {
             problems.push(format!(
                 "bm25.tokenizer = {:?} is not one of {:?}",

@@ -128,8 +128,34 @@ impl McpServer {
         Retriever::new(&self.store, self.embedder.as_ref(), rcfg)
     }
 
+    /// The Python build's answer to an index-backed tool while the config is
+    /// not ready: the server stays up, and the caller is told what to do.
+    /// Without it `brain_ingest` said "ingest done: 0 added" and
+    /// `brain_search` "(no results)" — which read as an empty corpus.
+    fn setup_guidance(&self) -> Option<String> {
+        let missing = self.cfg.missing_for_index();
+        if missing.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "loci is running but not configured yet, so index-backed tools are unavailable \
+             in this environment. Setup (locally, where the index lives): copy \
+             config.example.toml to config.toml, fill in llm/embed API keys and at least \
+             one [[sources]] directory, then run `loci ingest`. After that all tools work.\n\
+             \nWhat is missing:\n  {}",
+            missing.join("\n  ")
+        ))
+    }
+
     fn call_tool(&mut self, params: &Value) -> Result<Value, (i64, String)> {
         let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        // an index-backed tool on an instance that is not configured
+        if let Some(guidance) = match name {
+            "brain_search" | "brain_ingest" => self.setup_guidance(),
+            _ => None,
+        } {
+            return Ok(json!({"content": [{"type": "text", "text": guidance}]}));
+        }
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
         let text = match name {
             "brain_search" => {
@@ -799,6 +825,59 @@ mod tests {
             }));
             assert_eq!(r["error"]["code"], -32602, "{arguments}");
             assert!(r["error"]["message"].as_str().unwrap().contains("topic"));
+        }
+    }
+
+    #[test]
+    fn an_instance_that_is_not_configured_says_so() {
+        // "loci is running but not configured yet…" is the Python build's
+        // answer to every index-backed tool while the config is not ready: it
+        // keeps the server alive and tells the caller what to do. This server
+        // answered `brain_ingest` with "ingest done: 0 added / 0 updated" and
+        // `brain_search` with "(no results)". A model reading that concludes
+        // there is nothing to index — not that nobody has configured the
+        // instance — and has no idea where to start.
+        let unconfigured = |cfg: Config| {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "loci-mcp-unconfigured-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = Store::open(dir.join("index.db")).unwrap();
+            McpServer::new(cfg, store, Box::new(HashEmbedder::default()))
+        };
+        // nothing at all; then a key with no source
+        let with_key = {
+            let mut cfg = Config::default();
+            cfg.embed.api_key = "k".into();
+            cfg
+        };
+        for cfg in [Config::default(), with_key] {
+            let mut s = unconfigured(cfg);
+            for (name, arguments) in
+                [("brain_ingest", json!({})), ("brain_search", json!({"query": "humidity"}))]
+            {
+                let r = call(&mut s, json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                }));
+                let text = r["result"]["content"][0]["text"].as_str().unwrap_or("");
+                assert!(text.contains("not configured yet"), "{name}: {r}");
+                assert!(text.contains("config.example.toml"), "{name}: {r}");
+                assert!(!text.contains("ingest done") && !text.contains("(no results)"),
+                        "{name}: {r}");
+            }
+            // the tools that need no index still answer
+            let r = call(&mut s, json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "brain_stats", "arguments": {}}
+            }));
+            assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("chunks"),
+                    "{r}");
         }
     }
 }
