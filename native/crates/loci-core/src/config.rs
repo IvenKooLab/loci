@@ -241,6 +241,26 @@ impl Config {
                 Tokenizer::names()
             );
         }
+        // `rrf_k` is the denominator of every fused score, 1 / (rrf_k + rank +
+        // 1): negative, it is zero for one rank, that candidate scores
+        // infinity, and it jumps to the top of every search over the hit that
+        // ranked first. `top_k = 0` answered every search with nothing.
+        // Neither said a word; both are the default now, and it is said.
+        if cfg.retrieval.top_k == 0 {
+            eprintln!(
+                "[warn] retrieval.top_k = 0 is not a positive integer — using {}",
+                default_top_k()
+            );
+            cfg.retrieval.top_k = default_top_k();
+        }
+        if !cfg.retrieval.rrf_k.is_finite() || cfg.retrieval.rrf_k < 0.0 {
+            eprintln!(
+                "[warn] retrieval.rrf_k = {:?} is not a non-negative number — using {}",
+                cfg.retrieval.rrf_k,
+                default_rrf()
+            );
+            cfg.retrieval.rrf_k = default_rrf();
+        }
         Ok(cfg)
     }
 

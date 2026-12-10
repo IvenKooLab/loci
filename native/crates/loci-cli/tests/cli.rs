@@ -294,6 +294,34 @@ fn a_harness_root_written_as_a_glob_is_indexed_by_its_notes() {
 }
 
 #[test]
+fn retrieval_settings_that_cannot_be_used_are_said_and_replaced() {
+    // `top_k = 0` answered every search with "(no results)". A negative
+    // `rrf_k` — the denominator of every fused score, 1 / (rrf_k + rank +
+    // 1) — made it zero for one rank: that candidate scored infinity and
+    // jumped to the top of every search, over the hit that ranked first.
+    // Neither said a word. The Python build answers both with a warning and
+    // the default.
+    let dir = scratch("retrieval-config");
+    std::fs::write(dir.join("hit.md"), "humidity humidity humidity humidity sensor notes").unwrap();
+    for i in 0..12 {
+        std::fs::write(dir.join(format!("f{i:02}.md")), format!("filler note {i} about humidity")).unwrap();
+    }
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[retrieval]\ntop_k = 0\nrrf_k = -10\n", dir.to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("retrieval.top_k") && text.contains("retrieval.rrf_k"),
+            "neither was said:\n{text}");
+
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok, "{text}");
+    let first = text.lines().find(|l| l.starts_with("[1]"))
+        .and_then(|l| l.lines().next().map(str::to_string))
+        .unwrap_or_default();
+    assert!(first.contains("hit.md"), "the hit that ranked first is not first:\n{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —
