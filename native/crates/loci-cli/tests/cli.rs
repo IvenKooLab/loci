@@ -386,6 +386,27 @@ fn a_fresh_instance_leaves_the_store_path_to_the_python_build() {
 }
 
 #[test]
+fn a_sources_entry_without_a_path_is_skipped_not_fatal() {
+    // One malformed `[[sources]]` entry — its path commented out, say — was
+    // a parse error on every command, `doctor` included. The Python build
+    // skips the entry with a warning and carries on with the others.
+    let dir = scratch("bad-source");
+    std::fs::write(dir.join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\nname = \"no path here\"\n\n[[sources]]\npath = {:?}\n",
+        dir.to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("[[sources]] entry without a valid path skipped"), "{text}");
+    // `doctor` runs — it used to die on the parse before saying anything.
+    // (It still exits non-zero here: this test has no embedding key.)
+    let (_, text) = loci(&dir, &["--offline", "doctor"]);
+    assert!(text.contains("sources") && text.contains("1 directories"), "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok && text.contains("a.md"), "{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —

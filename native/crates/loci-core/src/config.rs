@@ -119,12 +119,36 @@ pub struct Config {
     pub bm25: Bm25Config,
     #[serde(default)]
     pub store: StoreConfig,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lenient_sources")]
     pub sources: Vec<SourceConfig>,
     #[serde(default)]
     pub harness: Vec<HarnessEntry>,
     #[serde(default)]
     pub http: HttpConfig,
+}
+
+/// `[[sources]]` the way the Python build reads them: an entry without a
+/// usable path is skipped with a warning. Parsed strictly, one such entry —
+/// its `path` commented out, say — was an error on every command, `doctor`
+/// included, and nothing could say what was wrong with the config.
+fn lenient_sources<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<SourceConfig>, D::Error> {
+    Ok(match toml::Value::deserialize(deserializer)? {
+        toml::Value::Array(entries) => entries.into_iter().filter_map(source_or_warning).collect(),
+        _ => {
+            eprintln!("[warn] [[sources]] is not a table array — none loaded");
+            Vec::new()
+        }
+    })
+}
+
+/// One `[[sources]]` entry, or `None` after saying why it is not one.
+fn source_or_warning(entry: toml::Value) -> Option<SourceConfig> {
+    let path = entry.get("path").and_then(toml::Value::as_str).map(str::trim).unwrap_or("");
+    let source = if path.is_empty() { None } else { entry.clone().try_into().ok() };
+    if source.is_none() {
+        eprintln!("[warn] [[sources]] entry without a valid path skipped: {entry}");
+    }
+    source
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -443,6 +467,22 @@ mod tests {
         // `search = -3` used to be a parse error on every command
         assert_eq!(loaded("[top_k]\nsearch = -3\n").retrieval.top_k, 5);
         assert_eq!(loaded("[top_k]\nsearch = 0\n").retrieval.top_k, 5);
+    }
+
+    #[test]
+    fn a_sources_entry_without_a_path_is_skipped() {
+        // As the Python build reads them: one entry without a usable path is
+        // a warning, not a parse error on every command. A blank path counts.
+        let cfg: Config = toml::from_str(
+            "[[sources]]\nname = \"no path\"\n\
+             [[sources]]\npath = \"   \"\n\
+             [[sources]]\npath = \"/notes\"\nchunk_size = 1200\n").unwrap();
+        assert_eq!(cfg.sources.len(), 1);
+        assert_eq!(cfg.sources[0].path, "/notes");
+        assert_eq!(cfg.sources[0].chunk_size, Some(1200));
+        // not a table array at all: none loaded
+        let cfg: Config = toml::from_str("[sources]\npath = \"/notes\"\n").unwrap();
+        assert!(cfg.sources.is_empty());
     }
 
     #[test]
