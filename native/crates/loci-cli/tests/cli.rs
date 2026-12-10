@@ -423,6 +423,38 @@ fn numbers_written_the_way_the_python_build_takes_them_are_not_fatal() {
 }
 
 #[test]
+fn the_memories_and_wiki_directories_are_part_of_the_index() {
+    // The Python build indexes the instance's own notes — `memories/`, the
+    // `wiki/` — whether or not the config lists them: a note put there by
+    // hand, by a sync or by the other build is found by the next ingest. The
+    // native build indexed only what the config listed.
+    let dir = scratch("curated");
+    std::fs::create_dir(dir.join("notes")).unwrap();
+    std::fs::write(dir.join("notes").join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::create_dir(dir.join("memories")).unwrap();
+    std::fs::write(dir.join("memories").join("2026-12-10-note.md"),
+                   "the attic sensor is a SHT45").unwrap();
+    std::fs::create_dir_all(dir.join("pages").join("nested")).unwrap();
+    std::fs::write(dir.join("pages").join("nested").join("page.md"),
+                   "a wiki page about the attic").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[wiki]\npath = \"pages\"\n",
+        dir.join("notes").to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "SHT45"]);
+    assert!(ok && text.contains("2026-12-10-note.md"), "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "wiki page attic"]);
+    assert!(ok && text.contains("page.md"), "{text}");
+    // and they are pruned like any source when a note goes away
+    std::fs::remove_file(dir.join("memories").join("2026-12-10-note.md")).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "SHT45"]);
+    assert!(ok && text.contains("(no results)"), "{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —

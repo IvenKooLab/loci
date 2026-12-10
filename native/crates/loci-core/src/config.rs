@@ -216,6 +216,40 @@ pub struct Config {
     pub harness: Vec<HarnessEntry>,
     #[serde(default)]
     pub http: HttpConfig,
+    #[serde(default)]
+    pub memories: MemoriesConfig,
+    #[serde(default)]
+    pub wiki: WikiConfig,
+}
+
+/// `[memories]` — where loci keeps the notes it writes itself (and the notes
+/// the other build, a sync or a hand puts beside them). The Python build's
+/// key and default.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoriesConfig {
+    #[serde(default = "default_memories")]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WikiConfig {
+    #[serde(default = "default_wiki")]
+    pub path: String,
+}
+
+fn default_memories() -> String { "./memories".into() }
+fn default_wiki() -> String { "./wiki".into() }
+
+impl Default for MemoriesConfig {
+    fn default() -> Self {
+        Self { path: default_memories() }
+    }
+}
+
+impl Default for WikiConfig {
+    fn default() -> Self {
+        Self { path: default_wiki() }
+    }
 }
 
 /// `[[sources]]` the way the Python build reads them: an entry without a
@@ -462,6 +496,8 @@ impl Config {
         };
         self.store.path = anchored(&self.store.path);
         self.http.icons = anchored(&self.http.icons);
+        self.memories.path = anchored(&self.memories.path);
+        self.wiki.path = anchored(&self.wiki.path);
         for source in &mut self.sources {
             source.path = anchored(&source.path);
         }
@@ -481,6 +517,8 @@ impl Config {
     fn expand_paths(&mut self) {
         self.store.path = expand_tilde(&self.store.path).to_string_lossy().to_string();
         self.http.icons = expand_tilde(&self.http.icons).to_string_lossy().to_string();
+        self.memories.path = expand_tilde(&self.memories.path).to_string_lossy().to_string();
+        self.wiki.path = expand_tilde(&self.wiki.path).to_string_lossy().to_string();
         for source in &mut self.sources {
             source.path = expand_tilde(&source.path).to_string_lossy().to_string();
         }
@@ -499,6 +537,27 @@ impl Config {
         PathBuf::from(&self.store.path)
     }
 
+    /// `[memories] path`: the notes loci writes itself.
+    pub fn memories_path(&self) -> PathBuf {
+        PathBuf::from(&self.memories.path)
+    }
+
+    /// `[wiki] path`: the consolidated pages.
+    pub fn wiki_path(&self) -> PathBuf {
+        PathBuf::from(&self.wiki.path)
+    }
+
+    /// The directories whose notes are always part of the index, whether or
+    /// not the config lists them: the ones loci writes into itself. As in the
+    /// Python build, only those that exist — an ingest refuses a source it
+    /// cannot read.
+    pub fn curated_dirs(&self) -> Vec<PathBuf> {
+        [self.memories_path(), self.wiki_path()]
+            .into_iter()
+            .filter(|dir| dir.is_dir())
+            .collect()
+    }
+
     /// What the index cannot be built without: the embedding key, and a
     /// source. The Python build answers every index-backed tool with its
     /// setup guidance while any of these is missing.
@@ -507,7 +566,7 @@ impl Config {
         if self.embed.api_key.is_empty() {
             missing.push("embed.api_key is not set (config.toml or BRAIN_EMBED_API_KEY)".to_string());
         }
-        if self.sources.is_empty() && self.harness.is_empty() {
+        if self.sources.is_empty() && self.harness.is_empty() && self.curated_dirs().is_empty() {
             missing.push("no sources configured — add at least one [[sources]] directory".to_string());
         }
         missing
@@ -590,6 +649,34 @@ mod tests {
         assert_eq!(loaded("[retrieval]\nrrf_k = 60.5\n").retrieval.rrf_k, 60.0);
         assert_eq!(loaded("[retrieval]\nrrf_k = 30.0\n").retrieval.rrf_k, 60.0);
         assert_eq!(loaded("[retrieval]\nrrf_k = 0\n").retrieval.rrf_k, 0.0);
+    }
+
+    #[test]
+    fn the_memories_and_wiki_directories_are_where_the_python_build_keeps_them() {
+        // `[memories] path` and `[wiki] path`: its keys and its defaults
+        assert_eq!(Config::default().memories_path(), PathBuf::from("./memories"));
+        assert_eq!(Config::default().wiki_path(), PathBuf::from("./wiki"));
+        let home = PathBuf::from(std::env::var("HOME").unwrap());
+        let mut cfg: Config = toml::from_str(
+            "[memories]\npath = \"~/brain\"\n[wiki]\npath = \"/var/wiki\"\n").unwrap();
+        cfg.expand_paths();
+        assert_eq!(cfg.memories_path(), home.join("brain"));
+        assert_eq!(cfg.wiki_path(), PathBuf::from("/var/wiki"));
+    }
+
+    #[test]
+    fn an_instance_with_only_its_own_notes_is_configured() {
+        // No [[sources]], but a memories directory with notes in it. To the
+        // Python build that is a source, and its validate() passes.
+        let dir = std::env::temp_dir().join(format!("loci-only-memories-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("memories")).unwrap();
+        let mut cfg = Config::default();
+        cfg.embed.api_key = "sk-x".into();
+        assert!(cfg.missing_for_index().iter().any(|m| m.contains("sources")));
+        cfg.memories.path = dir.join("memories").to_string_lossy().to_string();
+        assert!(cfg.missing_for_index().is_empty(), "{:?}", cfg.missing_for_index());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -716,6 +803,9 @@ chunk_size = 1200
         assert_eq!(PathBuf::from(&cfg.sources[0].path), home.join("notes"));
         assert_eq!(PathBuf::from(&cfg.harness[0].paths[0]), home.join("agents"));
         assert_eq!(cfg.harness[0].paths[1], "/elsewhere", "an absolute path stays");
+        // where loci keeps its own notes, anchored with the rest
+        assert_eq!(cfg.memories_path(), home.join("memories"));
+        assert_eq!(cfg.wiki_path(), home.join("wiki"));
 
         // an explicit path elsewhere is that file, anchored all the same
         let elsewhere = home.join("other.toml");

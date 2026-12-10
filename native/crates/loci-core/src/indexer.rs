@@ -49,6 +49,19 @@ pub fn collect_documents(cfg: &Config) -> Vec<Document> {
             }
         }
     }
+    // The directories loci writes into itself — the memories, the wiki —
+    // are always part of the index, as in the Python build: a note put there
+    // by hand, by a sync or by the other build is found by the next ingest.
+    // Indexed only when the config listed them, they were not, and what the
+    // prune step below keeps is what this function returns.
+    for dir in cfg.curated_dirs() {
+        for doc in scan_root(&dir) {
+            let key = doc.path.to_string_lossy().to_string();
+            if seen.insert(key) {
+                docs.push(doc);
+            }
+        }
+    }
     docs
 }
 
