@@ -197,6 +197,37 @@
 - **`loci doctor --offline`** printed `✓ embed endpoint reachable` for an
   endpoint it had never talked to
 
+### Fixed (the native build — checked against the Python build, rule for rule)
+- **Uploads**: a long name lost its extension — cut at 120 characters before
+  its type was read, then refused as an unsupported type — and a name Windows
+  cannot create reached the disk as written: `<>:"|?*` (a colon is worse than
+  forbidden: `report:evil.md` is a hidden stream of a file called `report`),
+  trailing dots and spaces, control characters, and the device names (`CON.md`,
+  `com1`, `COM¹`). The Python build's rule now, rule for rule, checked against
+  it on 158,433 generated names
+- **A file the index refused was thrown away**: an upload made over a model
+  mismatch was deleted (now 409 — the file stays, and the answer says why and
+  how to rebuild), and a note saved while only the index refused it was
+  reported as a failed save (now 200 with `indexed: false` and the reason; the
+  note is on disk)
+- **`[top_k] search` was never read** — it is where the Python build keeps the
+  hits per search, and what `config.example.toml` ships. A config that said
+  `search = 12` answered with five, and nothing said so
+- **An instance that had run the Python build could not open its store**:
+  `[store] path` names a directory there (`./chroma_db` by default), and one
+  SQLite file cannot live in it — every command died with "unable to open
+  database file: Error code 14". Run first where nothing was at the path yet,
+  the native build made a *file* of that name, and the Python build could not
+  start in that directory after it. The index now goes beside the directory,
+  as `chroma_db.index.db`, whichever build ran first
+- **One bad entry failed the whole config**, from `doctor` too: a `[[sources]]`
+  entry whose `path` was commented out or blank, and a number written the way
+  the Python build takes it (`size = 1200.0`, `overlap = "150"`, `search = "3"`
+  — all numbers to its `int()`). Both are read as the Python build reads them
+  now: the entry is skipped with a warning that quotes it; a value that is no
+  number is the default, and it is said. `rrf_k` stays an integer, as the
+  Python build insists, so one config ranks the same way in either build
+
 ### Fixed (the desktop shell)
 - **A packaged app opened a window on a port nobody served** — the corpus is
   kept beside the executable, which is read-only as often as not once
