@@ -58,6 +58,29 @@ def _slot_taken(port: int) -> bool:
     return _probe(port) != HEALTHY
 
 
+def _wait_for_slot(port: int, seconds: float) -> tuple[bool, list]:
+    """Poll until a probe gets through to /health — and say what the probes
+    that did not got (503: shed; None: reset; anything else).
+
+    The probe that gets through is the evidence; none follows it at once.
+    The server has one slot here, and a handler that has answered is still
+    winding down — releasing the slot is its last step — for a moment after
+    the client has read the reply. A second probe sent in that moment is
+    shed by the first one's own handler and reads as "still held", though
+    the stalled request gave its slot back long before. It did so once on a
+    Linux runner: the loop above had just seen the slot free, and the probe
+    the assertion itself sent was refused."""
+    seen = []
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        got = _probe(port)
+        if got == HEALTHY:
+            return True, seen
+        seen.append(got)
+        time.sleep(0.1)
+    return False, seen
+
+
 @pytest.fixture
 def one_slot_server(tmp_path, monkeypatch):
     cfg = SimpleNamespace(memories={"path": str(tmp_path / "mem")},
@@ -108,10 +131,9 @@ def test_a_stalled_body_is_answered_and_gives_its_slot_back(one_slot_server):
         reply = stall.recv(200)
         assert b" 408 " in reply
 
-        deadline = time.time() + 5                   # …and the slot comes back with it
-        while time.time() < deadline and _slot_taken(port):
-            time.sleep(0.1)
-        assert not _slot_taken(port), "slot still held after the stalled body was answered"
+        freed, shed = _wait_for_slot(port, 5)       # …and the slot comes back with it
+        assert freed, ("slot still held after the stalled body was answered; "
+                       f"the probes got {shed[-5:]}")
     finally:
         stall.close()
 
@@ -126,9 +148,7 @@ def test_an_idle_connection_does_not_hold_its_slot(one_slot_server):
         time.sleep(0.3)
         assert _slot_taken(port)
 
-        deadline = time.time() + 5
-        while time.time() < deadline and _slot_taken(port):
-            time.sleep(0.1)
-        assert not _slot_taken(port)
+        freed, shed = _wait_for_slot(port, 5)
+        assert freed, f"slot still held after the idle connection timed out; the probes got {shed[-5:]}"
     finally:
         idle.close()
