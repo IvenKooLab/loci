@@ -914,9 +914,16 @@ fn citation(h: &loci_core::retriever::Hit) -> String {
 
 // ---- memory notes ----------------------------------------------------------
 
+/// Is this a memory note's name? The suffix is folded: `NOTE.MD` is a
+/// markdown file on a volume that does not care about case, and compared as
+/// a case-sensitive string it was not in the listing and "not found" by name.
+fn is_memory_name(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".md")
+}
+
 fn safe_memory(state: &ConsoleState, name: &str) -> Option<PathBuf> {
     let base = name.replace('\\', "/").rsplit('/').next()?.to_string();
-    if base.is_empty() || !base.ends_with(".md") || base.starts_with('.') {
+    if base.is_empty() || !is_memory_name(&base) || base.starts_with('.') {
         return None;
     }
     let p = state.memories.join(&base);
@@ -941,7 +948,7 @@ fn list_memories(state: &ConsoleState) -> Vec<Value> {
         .unwrap_or_default();
     paths.sort();
     for p in paths {
-        if p.extension().and_then(|e| e.to_str()) != Some("md") {
+        if !p.file_name().and_then(|n| n.to_str()).map(is_memory_name).unwrap_or(false) {
             continue;
         }
         if let Some(rel) = p.strip_prefix(&state.memories).ok().map(|r| r.to_path_buf()) {
@@ -1910,6 +1917,31 @@ mod tests {
         let saved = std::fs::read_to_string(&p).unwrap();
         assert_eq!(saved.matches("tags:").count(), 1, "one frontmatter block:\n{saved}");
         assert!(saved.contains("title: Note") && saved.contains("the body"), "{saved}");
+    }
+
+    #[test]
+    fn an_uppercase_md_note_is_listed_opened_and_deleted_like_any_other() {
+        // `NOTE.MD` is a note — an email-era spelling, and a good one on a
+        // volume that folds case. The listing and the name check both
+        // compared the suffix as a case-sensitive string: the note was not
+        // in the Memories tab, and asked for by name it was "not found" — it
+        // could be neither opened nor deleted. The Python console folds the
+        // suffix.
+        let st = state();
+        std::fs::write(st.memories.join("NOTE.MD"),
+                       "---\ntitle: Shouted\n---\n\nbody of the note\n").unwrap();
+        let (code, _, body) = route(&st, "GET", "/memories", "", json!({}), Instant::now());
+        assert_eq!(code, 200);
+        let listed = json_body(&body)["memories"].as_array().unwrap().clone();
+        assert!(listed.iter().any(|m| m["name"] == "NOTE.MD"), "{listed:?}");
+
+        let (code, _, body) = route(&st, "GET", "/memory", "name=NOTE.MD", json!({}), Instant::now());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(json_body(&body)["text"].as_str().unwrap().contains("Shouted"));
+
+        let (code, _, body) = memory_delete(&st, "NOTE.MD");
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(!st.memories.join("NOTE.MD").exists());
     }
 
     #[test]
