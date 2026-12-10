@@ -812,8 +812,12 @@ fn route(state: &ConsoleState, method: &str, path: &str, query: &str,
             let name = qget(&q, "name").unwrap_or("");
             match safe_memory(state, name) {
                 Some(p) => match std::fs::read_to_string(&p) {
+                    // without the byte order mark: the editor would hand it
+                    // straight back, and the save would not see a frontmatter
+                    // block in what it wrote
                     Ok(text) => (200, "application/json".into(),
-                                 json!({"name": name, "text": text}).to_string().into_bytes()),
+                                 json!({"name": name, "text": loader::strip_bom(&text)})
+                                     .to_string().into_bytes()),
                     Err(e) => (500, "application/json".into(), json!({"error": e.to_string()}).to_string().into_bytes()),
                 },
                 None => (404, "application/json".into(), json!({"error": "not found"}).to_string().into_bytes()),
@@ -944,7 +948,8 @@ fn list_memories(state: &ConsoleState) -> Vec<Value> {
             if rel.starts_with(".trash") {
                 continue;
             }
-            let head = std::fs::read_to_string(&p).unwrap_or_default().chars().take(400).collect::<String>();
+            let raw = std::fs::read_to_string(&p).unwrap_or_default();
+            let head = loader::strip_bom(&raw).chars().take(400).collect::<String>();
             let title = if head.starts_with("---") {
                 head.lines()
                     .find(|l| l.starts_with("title:"))
@@ -1274,8 +1279,8 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
             // saves the WHOLE file, frontmatter included; an API client sends
             // just the new body, which keeps the note's existing frontmatter.
             // Either way the note ends up with exactly one block.
-            let old = std::fs::read_to_string(&p).unwrap_or_default();
-            let old = old.strip_prefix('\u{feff}').unwrap_or(&old);
+            let raw = std::fs::read_to_string(&p).unwrap_or_default();
+            let old = loader::strip_bom(&raw);
             let new = if has_frontmatter(&text) {
                 format!("{text}\n")
             } else if let Some(block) = frontmatter_block(old) {
@@ -1881,6 +1886,30 @@ mod tests {
             let out = handle_returns_within(&st, raw, Duration::from_secs(10));
             assert_eq!(out.as_deref(), Some(""), "nothing to answer: {raw:?}");
         }
+    }
+
+    #[test]
+    fn a_note_saved_with_a_byte_order_mark_keeps_one_frontmatter_through_an_edit() {
+        // Notepad saves "UTF-8 with BOM", and the mark is no character of
+        // the text. Read with it in front, the note did not open with `---`:
+        // the editor's save was taken for a bare body, and the old block was
+        // prepended to the one the save still carried — tags and title
+        // twice. The Python console reads a note as `utf-8-sig`.
+        let st = state();
+        let p = st.memories.join("bom.md");
+        std::fs::write(&p, "\u{feff}---\ntags: [bom]\ntitle: Note\n---\n\nthe body\n").unwrap();
+
+        // what the editor loads…
+        let (code, _, body) = route(&st, "GET", "/memory", "name=bom.md", json!({}), Instant::now());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let text = json_body(&body)["text"].as_str().unwrap().to_string();
+        assert!(!text.starts_with('\u{feff}'), "{text:?}");
+        // …and what it saves straight back
+        let (code, _, body) = memory_write(&st, json!({"name": "bom.md", "text": text}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(saved.matches("tags:").count(), 1, "one frontmatter block:\n{saved}");
+        assert!(saved.contains("title: Note") && saved.contains("the body"), "{saved}");
     }
 
     #[test]

@@ -172,8 +172,19 @@ pub fn extract_wikilinks(body: &str) -> Vec<String> {
     out
 }
 
+/// A BOM at the top of a saved file — Windows Notepad's "UTF-8 with BOM" —
+/// is no character of the text. Left in place it was: the frontmatter block
+/// did not open with `---` (its tags went unread, and the YAML was indexed
+/// as the note's first lines), and the content hash differed from the one
+/// the Python build takes, which reads `utf-8-sig`. So no file it could
+/// skip as unchanged.
+pub fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 fn read_text(path: &Path) -> Result<String> {
-    std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
+    Ok(strip_bom(&text).to_string())
 }
 
 pub fn is_supported(path: &Path) -> bool {
@@ -427,6 +438,36 @@ mod tests {
         assert!(!source_under("/notes2/a.md", "/notes"));
         assert!(!source_under("/notes.md", "/notes"));
         assert!(!source_under("notes.md", "/"));          // a relative path is under no absolute root
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_note() {
+        // A file saved with a BOM — Windows Notepad's "UTF-8 with BOM" —
+        // opens with a mark that is no character of the text. Left in
+        // front, the frontmatter block did not open with `---`: the tags
+        // went unread and the YAML was indexed as the note's first lines.
+        // The Python build reads its notes and its config as `utf-8-sig`.
+        let dir = std::env::temp_dir().join(format!("loci-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.md"), b"\xEF\xBB\xBF---\ntags: [bom]\n---\n\nbody text here").unwrap();
+        let doc = load_one(&dir.join("a.md")).unwrap().unwrap();
+        assert_eq!(doc.tags, "bom", "{:?}", doc.body);
+        assert!(!doc.body.contains("tags:"), "{:?}", doc.body);
+        assert!(doc.body.contains("body text"), "{:?}", doc.body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_config_saved_with_a_byte_order_mark_is_read() {
+        let dir = std::env::temp_dir().join(format!("loci-bom-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, b"\xEF\xBB\xBF[[sources]]\npath = \"/notes\"\n").unwrap();
+        let cfg = crate::config::Config::load_from(&path, None).unwrap();
+        assert_eq!(cfg.sources[0].path, "/notes");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
