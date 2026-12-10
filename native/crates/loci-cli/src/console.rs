@@ -1143,16 +1143,24 @@ fn remember_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
                           json!({"error": "cannot write memory file"}).to_string().into_bytes()),
     };
 
+    state.log_audit("remember",
+        &path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     match index_one(state, &path) {
-        Ok(chunks) => {
-            state.log_audit("remember",
-                &path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
-            (200, "application/json".into(),
+        Ok(chunks) => (200, "application/json".into(),
              json!({"result": format!("remembered: {} ({chunks} chunks, searchable now)",
-                                      path.display())}).to_string().into_bytes())
-        }
-        Err(e) => (500, "application/json".into(),
-                   json!({"error": format!("{e:#}")}).to_string().into_bytes()),
+                                      path.display()),
+                    "path": path.display().to_string(), "chunks": chunks, "indexed": true
+             }).to_string().into_bytes()),
+        // The note is written first and indexed after. A refused index is no
+        // failed save: it was one here, answered 500 — a failure reported for
+        // a note that was on disk, by a console whose editor then kept the
+        // text for whoever trusted it to type in again. The Python build
+        // says "stored … not indexed" (its MCP tool) or just the path (its
+        // console), and never a failure.
+        Err(e) => (200, "application/json".into(),
+                   json!({"result": format!("stored: {}\nnot indexed: {e:#}", path.display()),
+                          "path": path.display().to_string(), "chunks": 0, "indexed": false,
+                          "error": format!("{e:#}")}).to_string().into_bytes()),
     }
 }
 
@@ -1318,14 +1326,16 @@ fn memory_write(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         }
     };
 
+    state.log_audit("memory.write", &path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
     match index_one(state, &path) {
-        Ok(chunks) => {
-            state.log_audit("memory.write", &path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
-            (200, "application/json".into(), json!({
-                "path": path.display().to_string(), "chunks": chunks
-            }).to_string().into_bytes())
-        }
-        Err(e) => (500, "application/json".into(), json!({"error": format!("{e:#}")}).to_string().into_bytes()),
+        Ok(chunks) => (200, "application/json".into(), json!({
+            "path": path.display().to_string(), "chunks": chunks, "indexed": true
+        }).to_string().into_bytes()),
+        // saved all the same — see `remember_write`
+        Err(e) => (200, "application/json".into(), json!({
+            "path": path.display().to_string(), "chunks": 0, "indexed": false,
+            "error": format!("{e:#}")
+        }).to_string().into_bytes()),
     }
 }
 
@@ -2021,6 +2031,55 @@ mod tests {
     }
 
     #[test]
+    fn a_note_that_was_saved_is_not_reported_as_a_failed_save() {
+        // A save writes the note first and indexes it after. When the index
+        // refused — it was built with another embedding model — the note was
+        // on disk all the same, and the console answered 500: the editor
+        // showed a failure for a note that was saved. The Python console
+        // answers 200 with the path, come what may for the index.
+        let st = state();
+        let store = Store::open(&st.db).unwrap();
+        store.set_meta("embed_model", "another-model").unwrap();
+        let (chunks, chashes, vectors) = (
+            vec![("old".to_string(), String::new())],
+            vec!["c".to_string()],
+            vec![vec![0.5; 8]],
+        );
+        store.upsert_source(&loci_core::store::SourceWrite {
+            source: "/old.md", file_hash: "h", mtime: 0.0, tags: "",
+            chunks: &chunks, chashes: &chashes, vectors: &vectors, links: &[],
+        }).unwrap();
+
+        // a new note…
+        let (code, _, body) =
+            memory_write(&st, json!({"text": "the body of a saved note", "title": "kept"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let path = the_note_path(&st);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("the body of a saved note"));
+        let said = json_body(&body);
+        assert_eq!(said["indexed"], false, "{said}");
+        assert_eq!(said["chunks"], 0, "{said}");
+        assert!(said["error"].as_str().unwrap().contains("--force"), "{said}");
+
+        // …an edit of it: the edit is on disk, not indexed
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let (code, _, body) = memory_write(&st, json!({"name": name, "text": "the edited body"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("the edited body"));
+        assert_eq!(json_body(&body)["indexed"], false, "{}", String::from_utf8_lossy(&body));
+
+        // …and a remember: stored, and said so in so many words
+        let (code, _, body) =
+            remember_write(&st, json!({"text": "remembered after the model changed"}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let said = json_body(&body);
+        let result = said["result"].as_str().unwrap();
+        assert!(result.starts_with("stored: ") && result.contains("not indexed"), "{result}");
+        assert!(!result.contains("searchable now"), "{result}");
+        assert_eq!(st.memories.read_dir().unwrap().count(), 2, "both notes are on disk");
+}
+
+    #[test]
     fn the_shipped_timeout_is_a_minute() {
         // long enough for a slow upload to make progress, short enough that
         // abandoned connections do not pile up — http.server's own value
@@ -2204,9 +2263,11 @@ mod tests {
         st.cfg.embed.model = "text-embedding-3-small".into();
 
         let (code, _, body) = remember_write(&st, json!({"text": "a second note about wifi", "title": "second"}));
-        assert_eq!(code, 500, "{}", String::from_utf8_lossy(&body));
-        assert!(String::from_utf8_lossy(&body).contains("embedding model changed"),
-                "said before any request is made: {}", String::from_utf8_lossy(&body));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let said = json_body(&body);
+        assert_eq!(said["indexed"], false, "not indexed, and said so: {said}");
+        assert!(said["error"].as_str().unwrap().contains("embedding model changed"),
+                "said before any request is made: {said}");
     }
 
     // ---- what a new note's frontmatter is made of ----
