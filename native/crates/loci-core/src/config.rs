@@ -29,9 +29,9 @@ pub struct SourceConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkConfig {
-    #[serde(default = "default_chunk_size")]
+    #[serde(default = "default_chunk_size", deserialize_with = "chunk_size")]
     pub size: usize,
-    #[serde(default = "default_overlap")]
+    #[serde(default = "default_overlap", deserialize_with = "chunk_overlap")]
     pub overlap: usize,
 }
 
@@ -48,10 +48,101 @@ impl Default for ChunkConfig {
 pub struct RetrievalConfigFile {
     #[serde(default = "yes")]
     pub hybrid: bool,
-    #[serde(default = "default_rrf")]
+    #[serde(default = "default_rrf", deserialize_with = "rrf_k")]
     pub rrf_k: f64,
-    #[serde(default = "default_top_k")]
+    #[serde(default = "default_top_k", deserialize_with = "retrieval_top_k")]
     pub top_k: usize,
+}
+
+/// A number the way the Python build's `int()` reads one: `1200`, `1200.0`
+/// (cut, not rounded) and `"1200"` are all 1200. `Err` carries the value as
+/// it was written, for the warning of the setting that cannot use it.
+///
+/// Parsed for what the fields are, `size = 1200.0` and `search = "3"` were
+/// an error on every command — a config the Python build runs with.
+fn python_int<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Result<i64, String>, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    let read = match &value {
+        toml::Value::Integer(i) => Some(*i),
+        // `as` cuts toward zero, and holds at the ends
+        toml::Value::Float(f) if f.is_finite() => Some(*f as i64),
+        toml::Value::String(s) => python_int_of(s),
+        _ => None,
+    };
+    Ok(read.ok_or_else(|| value.to_string()))
+}
+
+/// A quoted number as Python's `int()` reads it: a sign, then digits with a
+/// single underscore between neighbours — `"1_000"` is a thousand, while
+/// `"_1"`, `"1_"` and `"1__0"` are not numbers.
+fn python_int_of(text: &str) -> Option<i64> {
+    let signed = text.trim();
+    let (negative, digits) = match signed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, signed.strip_prefix('+').unwrap_or(signed)),
+    };
+    let mut clean = String::new();
+    let mut after_digit = false;       // an underscore may only follow a digit
+    for c in digits.chars() {
+        if c.is_ascii_digit() {
+            clean.push(c);
+            after_digit = true;
+        } else if c == '_' && after_digit {
+            after_digit = false;
+        } else {
+            return None;
+        }
+    }
+    if !after_digit {
+        return None;
+    }
+    clean.parse::<i64>().ok().map(|n| if negative { -n } else { n })
+}
+
+/// `key` as a count: a whole number, 0 or more. Anything else is the
+/// default, and it is said — as the Python build says it.
+fn count_or_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+    key: &str,
+    default: usize,
+) -> Result<usize, D::Error> {
+    match python_int(deserializer)? {
+        Ok(n) if n >= 0 => Ok(n as usize),
+        found => {
+            let shown = found.map_or_else(|raw| raw, |n| n.to_string());
+            eprintln!("[warn] {key} = {shown} is not an int — using {default}");
+            Ok(default)
+        }
+    }
+}
+
+fn chunk_size<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    count_or_default(deserializer, "chunk.size", default_chunk_size())
+}
+
+fn chunk_overlap<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    count_or_default(deserializer, "chunk.overlap", default_overlap())
+}
+
+fn retrieval_top_k<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    count_or_default(deserializer, "retrieval.top_k", default_top_k())
+}
+
+/// `rrf_k` counts ranks, so it is an integer, 0 or more — on that the Python
+/// build insists, to the point of refusing `60.0`. Anything else is the
+/// default here too, and it is said: one config, one ranking, either build.
+fn rrf_k<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    match &value {
+        toml::Value::Integer(i) if *i >= 0 => Ok(*i as f64),
+        _ => {
+            eprintln!(
+                "[warn] retrieval.rrf_k = {value} is not a non-negative int — using {}",
+                default_rrf()
+            );
+            Ok(default_rrf())
+        }
+    }
 }
 
 fn yes() -> bool { true }
@@ -153,10 +244,17 @@ fn source_or_warning(entry: toml::Value) -> Option<SourceConfig> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TopKConfig {
-    /// A signed integer on purpose: `0` or negative is said and replaced,
+    /// A whole number as [`python_int`] reads one, or that value as written
+    /// when it is not one: said and replaced by [`Config::usable_settings`],
     /// not a parse error on every command.
-    #[serde(default)]
-    pub search: Option<i64>,
+    #[serde(default, deserialize_with = "some_python_int")]
+    pub search: Option<Result<i64, String>>,
+}
+
+fn some_python_int<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Result<i64, String>>, D::Error> {
+    python_int(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -301,13 +399,14 @@ impl Config {
             );
             self.retrieval.top_k = default_top_k();
         }
-        match self.top_k.search {
-            Some(search) if search >= 1 => {
-                self.retrieval.top_k = usize::try_from(search).unwrap_or(usize::MAX);
+        match &self.top_k.search {
+            Some(Ok(search)) if *search >= 1 => {
+                self.retrieval.top_k = usize::try_from(*search).unwrap_or(usize::MAX);
             }
-            Some(search) => {
+            Some(found) => {
+                let shown = found.clone().map_or_else(|raw| raw, |n| n.to_string());
                 eprintln!(
-                    "[warn] top_k.search = {search} is not a positive integer — using {}",
+                    "[warn] top_k.search = {shown} is not a positive integer — using {}",
                     default_top_k()
                 );
                 self.retrieval.top_k = default_top_k();
@@ -467,6 +566,30 @@ mod tests {
         // `search = -3` used to be a parse error on every command
         assert_eq!(loaded("[top_k]\nsearch = -3\n").retrieval.top_k, 5);
         assert_eq!(loaded("[top_k]\nsearch = 0\n").retrieval.top_k, 5);
+        // and so did what is not a number at all
+        assert_eq!(loaded("[top_k]\nsearch = \"abc\"\n").retrieval.top_k, 5);
+    }
+
+    #[test]
+    fn numbers_are_read_as_the_python_build_reads_them() {
+        // The Python build's `int()` takes 1200, 1200.0 and "1200"; what it
+        // cannot read is the default, and it is said. Parsed strictly, a
+        // quoted number was an error on every command.
+        let cfg = loaded("[chunk]\nsize = 1200.0\noverlap = \"150\"\n[top_k]\nsearch = \"12\"\n");
+        assert_eq!((cfg.chunk.size, cfg.chunk.overlap, cfg.retrieval.top_k), (1200, 150, 12));
+        // cut, not rounded; a quoted number keeps its underscores
+        let cfg = loaded("[chunk]\nsize = 799.9\noverlap = 100.7\n[top_k]\nsearch = 2.9\n");
+        assert_eq!((cfg.chunk.size, cfg.chunk.overlap, cfg.retrieval.top_k), (799, 100, 2));
+        assert_eq!(loaded("[chunk]\nsize = \" 650 \"\n").chunk.size, 650);
+        assert_eq!(loaded("[chunk]\nsize = \"1_200\"\n").chunk.size, 1200);
+        // what cannot be read is the default
+        let cfg = loaded("[chunk]\nsize = \"big\"\n[retrieval]\nrrf_k = \"60\"\n");
+        assert_eq!((cfg.chunk.size, cfg.retrieval.rrf_k), (800, 60.0));
+        // rrf_k counts ranks and is an integer, as the Python build insists:
+        // `30.0` is refused there, and so it is here, with the same default
+        assert_eq!(loaded("[retrieval]\nrrf_k = 60.5\n").retrieval.rrf_k, 60.0);
+        assert_eq!(loaded("[retrieval]\nrrf_k = 30.0\n").retrieval.rrf_k, 60.0);
+        assert_eq!(loaded("[retrieval]\nrrf_k = 0\n").retrieval.rrf_k, 0.0);
     }
 
     #[test]

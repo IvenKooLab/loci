@@ -407,6 +407,22 @@ fn a_sources_entry_without_a_path_is_skipped_not_fatal() {
 }
 
 #[test]
+fn numbers_written_the_way_the_python_build_takes_them_are_not_fatal() {
+    // `size = 1200.0`, `overlap = "150"`, `search = "3"`: all three are
+    // numbers to the Python build, and to this one they were a parse error
+    // on every command.
+    let dir = scratch("sloppy-numbers");
+    std::fs::write(dir.join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[chunk]\nsize = 1200.0\noverlap = \"150\"\n\
+         [top_k]\nsearch = \"3\"\n[retrieval]\nrrf_k = 45\n", dir.to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "stats"]);
+    assert!(ok && text.contains("top_k=3") && text.contains("rrf_k=45"), "{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —
