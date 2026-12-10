@@ -144,7 +144,15 @@
   the note answered "trashed"; dates were off by months (a note written on
   2026-12-09 was listed as 2026-10-07) and `created:` had no date; the
   browser was told to cache all of it for five minutes, so a saved note
-  showed its old text
+  showed its old text; a note saved with a byte order mark (Notepad's "UTF-8
+  with BOM") lost its frontmatter — its tags went unread, the YAML was
+  indexed as its first lines, and an edit in the console wrote the tags and
+  the title twice; `NOTE.MD` was not in the Memories tab and "not found" by
+  name
+- **A trailing YAML comment became part of a tag or a title**: `tags: [a, b]
+  # why` read back as two tags, `[a` and `b]  # why`, and a hand-written
+  `title: Draft #2` was listed as "Draft #2". The Python build's rule now: a
+  `#` that opens the value or follows whitespace, outside quotes
 - **The console's requests**: a malformed request was answered as if it said
   `{}` (`POST /ingest` with `Content-Length: abc` ran); every answer but 200
   went out as "Not Found"; a connection that went quiet held its thread for
@@ -173,6 +181,9 @@
   `…/mini` claimed every chunk of `…/minimax-h3-turing`; a source that named
   one file was refused as an unavailable directory; a harness root written as
   a glob indexed none of its notes, while its row in the table counted them;
+  a negative `rrf_k` scrambled every ranking (it is the denominator of every
+  fused score: one candidate scored infinity and jumped to the top over the
+  hit that ranked first) and `top_k = 0` emptied every search, neither said;
   `ingest --offline`
   demanded an embedding key; a tokenizer this build does not have was used
   as `default` without a word; an overlap as large as the chunk size made a
