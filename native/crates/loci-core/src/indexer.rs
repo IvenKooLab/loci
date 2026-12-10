@@ -36,13 +36,16 @@ pub fn collect_documents(cfg: &Config) -> Vec<Document> {
             }
         }
     }
-    for harness in &cfg.harness {
-        for path in &harness.paths {
-            for doc in scan_root(Path::new(path)) {
-                let key = doc.path.to_string_lossy().to_string();
-                if seen.insert(key) {
-                    docs.push(doc);
-                }
+    // A harness root may be a directory, one file or a glob, and the harness
+    // table knows how to read each kind (`harness::memory_files`). The scan
+    // was handed the root's text for a directory's name, so a root written as
+    // a glob matched nothing and the harness's notes were never indexed —
+    // while its row in the table counted them.
+    for harness in crate::harness::configured(cfg) {
+        for doc in crate::harness::documents(&harness) {
+            let key = doc.path.to_string_lossy().to_string();
+            if seen.insert(key) {
+                docs.push(doc);
             }
         }
     }

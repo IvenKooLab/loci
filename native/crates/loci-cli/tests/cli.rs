@@ -271,6 +271,29 @@ fn a_source_that_names_one_file_is_indexed() {
 }
 
 #[test]
+fn a_harness_root_written_as_a_glob_is_indexed_by_its_notes() {
+    // A harness root may be a glob — `paths = ["~/vault/**/*.md"]` is how the
+    // config example shows it, and the harness table expands it. The ingest
+    // handed the pattern to the directory scan as if it were a directory's
+    // name: nothing matched, "Done: 0 added", and the harness's notes were
+    // never searchable — while its row in the table counted them.
+    let dir = scratch("harness-glob");
+    std::fs::create_dir_all(dir.join("projects/one/memory")).unwrap();
+    std::fs::write(dir.join("projects/one/memory/note.md"),
+                   "an agent's note about humidity").unwrap();
+    std::fs::write(dir.join("projects/one/scratch.md"), "not under a memory dir").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[harness]]\nname = \"mine\"\npaths = [\"{}/projects/*/memory/*.md\"]\n",
+        dir.display())).unwrap();
+
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("1 added"), "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok && text.contains("note.md"), "{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —

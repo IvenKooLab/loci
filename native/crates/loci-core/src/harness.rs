@@ -248,6 +248,16 @@ pub fn load_with_icons(config: &crate::config::Config, icons_dir: &Path) -> Vec<
     out
 }
 
+/// The `[[harness]]` entries of a config as harnesses: what was configured,
+/// whether or not the tool is on this machine.
+pub fn configured(config: &crate::config::Config) -> Vec<Harness> {
+    let mut out = Vec::new();
+    for entry in &config.harness {
+        merge_entry(&mut out, entry);
+    }
+    out
+}
+
 fn merge_entry(out: &mut Vec<Harness>, entry: &HarnessEntry) {
     let name = entry.name.trim();
     if name.is_empty() {
