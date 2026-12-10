@@ -274,9 +274,13 @@ pub fn canonical_spelling(path: &str) -> String {
 /// case on a volume that folds it — so a source that was indexed and
 /// searchable showed "0 chunks", and its `chunk_size` never reached its notes.
 pub fn source_under(source: &str, root: &str) -> bool {
-    under_canonical(&canonical_spelling(source), &canonical_spelling(root))
+    // as spelled first — that is how it is right most of the time, and it
+    // costs no syscall; the spellings are resolved only when that says no
+    under_canonical(source, root)
+        || under_canonical(&canonical_spelling(source), &canonical_spelling(root))
 }
 
+/// `source` and `root` in one spelling; the boundary is a directory's.
 fn under_canonical(source: &str, root: &str) -> bool {
     let root = root.trim_end_matches('/');
     #[cfg(windows)]
@@ -286,11 +290,16 @@ fn under_canonical(source: &str, root: &str) -> bool {
 
 /// How many of `per_source` — chunk counts by source path — came from `root`
 /// itself or from something below it.
+///
+/// Only `root` is resolved. A source in the index is stored in its canonical
+/// spelling — the scanner, the console and the import all write it so — and
+/// resolving every one of them again is a syscall per indexed file on each
+/// request that shows the Sources tab.
 pub fn chunks_under(per_source: &[(String, usize)], root: &str) -> usize {
     let root = canonical_spelling(root);
     per_source
         .iter()
-        .filter(|(source, _)| under_canonical(&canonical_spelling(source), &root))
+        .filter(|(source, _)| under_canonical(source, &root))
         .map(|(_, n)| *n)
         .sum()
 }
