@@ -322,6 +322,29 @@ fn retrieval_settings_that_cannot_be_used_are_said_and_replaced() {
 }
 
 #[test]
+fn the_top_k_section_of_an_existing_config_is_read() {
+    // `[top_k] search` is where the Python build keeps the number of hits per
+    // search, and what config.example.toml ships. The native build read only
+    // its own `retrieval.top_k`: a config that said `search = 12` was
+    // answered with 5, and nothing said so.
+    let dir = scratch("top-k-section");
+    for i in 0..13 {
+        std::fs::write(dir.join(format!("n{i:02}.md")), format!("note {i}: humidity sensor")).unwrap();
+    }
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[top_k]\nsearch = 12\n", dir.to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok, "{text}");
+    let hits = text.lines().filter(|l| l.starts_with('[') && l.contains("] /")).count();
+    assert_eq!(hits, 12, "{text}");
+    // and the setting is in what `stats` reports
+    let (ok, text) = loci(&dir, &["--offline", "stats"]);
+    assert!(ok && text.contains("top_k=12"), "{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —

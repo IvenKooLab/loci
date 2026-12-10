@@ -109,6 +109,10 @@ pub struct Config {
     pub embed: LlmConfig,
     #[serde(default)]
     pub chunk: ChunkConfig,
+    /// `[top_k] search` — the Python build's key for the hits per search,
+    /// and the one config.example.toml ships. It decides `retrieval.top_k`.
+    #[serde(default)]
+    pub top_k: TopKConfig,
     #[serde(default)]
     pub retrieval: RetrievalConfigFile,
     #[serde(default)]
@@ -121,6 +125,14 @@ pub struct Config {
     pub harness: Vec<HarnessEntry>,
     #[serde(default)]
     pub http: HttpConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TopKConfig {
+    /// A signed integer on purpose: `0` or negative is said and replaced,
+    /// not a parse error on every command.
+    #[serde(default)]
+    pub search: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -241,27 +253,50 @@ impl Config {
                 Tokenizer::names()
             );
         }
+        cfg.usable_settings();
+        Ok(cfg)
+    }
+
+    /// A retrieval setting that cannot be used is said and replaced by the
+    /// default, as the Python build loads one; and `[top_k] search` — the
+    /// Python build's key, and the one config.example.toml ships — decides
+    /// the hits per search. This build read only its own `retrieval.top_k`,
+    /// so a config that said `search = 12` answered with five and nothing
+    /// said so. The shared key wins when a config has both.
+    fn usable_settings(&mut self) {
         // `rrf_k` is the denominator of every fused score, 1 / (rrf_k + rank +
         // 1): negative, it is zero for one rank, that candidate scores
         // infinity, and it jumps to the top of every search over the hit that
         // ranked first. `top_k = 0` answered every search with nothing.
         // Neither said a word; both are the default now, and it is said.
-        if cfg.retrieval.top_k == 0 {
+        if self.retrieval.top_k == 0 {
             eprintln!(
                 "[warn] retrieval.top_k = 0 is not a positive integer — using {}",
                 default_top_k()
             );
-            cfg.retrieval.top_k = default_top_k();
+            self.retrieval.top_k = default_top_k();
         }
-        if !cfg.retrieval.rrf_k.is_finite() || cfg.retrieval.rrf_k < 0.0 {
+        match self.top_k.search {
+            Some(search) if search >= 1 => {
+                self.retrieval.top_k = usize::try_from(search).unwrap_or(usize::MAX);
+            }
+            Some(search) => {
+                eprintln!(
+                    "[warn] top_k.search = {search} is not a positive integer — using {}",
+                    default_top_k()
+                );
+                self.retrieval.top_k = default_top_k();
+            }
+            None => {}
+        }
+        if !self.retrieval.rrf_k.is_finite() || self.retrieval.rrf_k < 0.0 {
             eprintln!(
                 "[warn] retrieval.rrf_k = {:?} is not a non-negative number — using {}",
-                cfg.retrieval.rrf_k,
+                self.retrieval.rrf_k,
                 default_rrf()
             );
-            cfg.retrieval.rrf_k = default_rrf();
+            self.retrieval.rrf_k = default_rrf();
         }
-        Ok(cfg)
     }
 
     /// Resolve every relative configured path against `base`.
@@ -350,6 +385,32 @@ mod tests {
         assert_eq!(cfg.retrieval.rrf_k, 60.0);
         assert!(cfg.retrieval.hybrid);
         assert_eq!(cfg.bm25.tokenizer, "default");
+    }
+
+    /// A config as `load` leaves it, without a file behind it.
+    fn loaded(text: &str) -> Config {
+        let mut cfg: Config = toml::from_str(text).unwrap();
+        cfg.usable_settings();
+        cfg
+    }
+
+    #[test]
+    fn the_top_k_section_decides_the_hits_per_search() {
+        // `[top_k] search` is the Python build's key, and config.example.toml
+        // ships it; `retrieval.top_k` is this build's own. An existing
+        // config's setting used to be ignored — five hits, whatever it said.
+        assert_eq!(loaded("[top_k]\nsearch = 12\n").retrieval.top_k, 12);
+        assert_eq!(loaded("[retrieval]\ntop_k = 8\n").retrieval.top_k, 8);
+        // the shared key wins when a config has both
+        assert_eq!(loaded("[top_k]\nsearch = 3\n[retrieval]\ntop_k = 8\n").retrieval.top_k, 3);
+        assert_eq!(loaded("").retrieval.top_k, 5);
+    }
+
+    #[test]
+    fn a_top_k_that_cannot_be_used_is_said_and_replaced() {
+        // `search = -3` used to be a parse error on every command
+        assert_eq!(loaded("[top_k]\nsearch = -3\n").retrieval.top_k, 5);
+        assert_eq!(loaded("[top_k]\nsearch = 0\n").retrieval.top_k, 5);
     }
 
     #[test]
