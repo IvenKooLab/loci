@@ -170,7 +170,10 @@
   canonical path, so one reached through a symlink (`/tmp` on macOS is
   `/private/tmp`) or spelled with another case showed "0 chunks" in the
   Sources tab and in its harness row and never got its `chunk_size`, while
-  `…/mini` claimed every chunk of `…/minimax-h3-turing`; `ingest --offline`
+  `…/mini` claimed every chunk of `…/minimax-h3-turing`; a source that named
+  one file was refused as an unavailable directory; a harness root written as
+  a glob indexed none of its notes, while its row in the table counted them;
+  `ingest --offline`
   demanded an embedding key; a tokenizer this build does not have was used
   as `default` without a word; an overlap as large as the chunk size made a
   chunk per character, and a size below 1 indexed nothing
