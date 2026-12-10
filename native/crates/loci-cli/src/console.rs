@@ -1371,13 +1371,80 @@ fn memory_delete(state: &ConsoleState, name: &str) -> (u16, String, Vec<u8>) {
 
 // ---- upload ----------------------------------------------------------------
 
+/// An upload name is at most this many characters — the stem gives way, the
+/// extension stays (see [`fit_upload_name`]).
+const UPLOAD_NAME_MAX: usize = 120;
+
+/// Would Windows address a file called `name` as a device? With any
+/// extension, in its superscript spellings, and with the spaces before the
+/// dot that Windows drops.
+fn is_device_stem(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let folded = stem.to_lowercase();
+    let after = |prefix: &str| folded.strip_prefix(prefix).filter(|rest| !rest.is_empty());
+    matches!(folded.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        || ["com", "lpt"].iter().any(|prefix| {
+            matches!(after(prefix), Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+        })
+}
+
+/// `name` within `UPLOAD_NAME_MAX` characters. The stem is cut, the
+/// extension is not: a cut "….tx" or an extension-less file is then refused
+/// as an unsupported type.
+fn fit_upload_name(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= UPLOAD_NAME_MAX {
+        return name.to_string();
+    }
+    match chars.iter().rposition(|c| *c == '.') {
+        Some(i) if i > 0 => {
+            let room = UPLOAD_NAME_MAX as isize - (chars.len() - i - 1) as isize - 1;
+            let head: String = chars[..i].iter()
+                .take(if room >= 0 { room as usize } else { (i as isize + room).max(0) as usize })
+                .collect();
+            let kept: String = chars[i + 1..].iter().collect();
+            format!("{}.{}", head.trim_end_matches([' ', '.']), kept)
+                .chars().take(UPLOAD_NAME_MAX).collect()
+        }
+        _ => chars.into_iter().take(UPLOAD_NAME_MAX).collect(),
+    }
+}
+
+/// One bare file name out of what the console was given: no path parts, no
+/// leading dot, nothing a system cannot create — and with its extension
+/// intact. Uploads are user input that lands on disk, so this is the Python
+/// build's `_safe_upload_name`, rule for rule. `None` when nothing usable is
+/// left.
+fn safe_upload_name(raw: &str) -> Option<String> {
+    // what Python's `str.strip()` takes off both ends
+    let blank = |c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}');
+    let slashed = raw.replace('\\', "/");
+    let base = slashed.rsplit('/').next().unwrap_or("").trim_matches(blank);
+    if base.is_empty() || base.starts_with('.') {
+        return None;
+    }
+    if base.chars().any(|c| (c as u32) < 32 || c == '\u{7f}') {
+        return None;
+    }
+    // Windows cannot create `<>:"|?*` at all, and a colon is worse than
+    // forbidden: it names an alternate data stream, so "report:evil.md" is
+    // written as a hidden stream of a file called "report". Trailing dots
+    // and spaces it drops, so the file was not the name the caller was told.
+    let cleaned: String = base.chars()
+        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') { '_' } else { c })
+        .collect();
+    let cleaned = cleaned.trim_end_matches([' ', '.']);
+    if cleaned.is_empty() || is_device_stem(cleaned) {
+        return None;
+    }
+    Some(fit_upload_name(cleaned))
+}
+
 fn upload(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
     let raw_name = body.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let base = raw_name.replace('\\', "/").rsplit('/').next().unwrap_or("").trim().to_string();
-    if base.is_empty() || base.starts_with('.') {
+    let Some(name) = safe_upload_name(raw_name) else {
         return (400, "application/json".into(), json!({"error": "name is required"}).to_string().into_bytes());
-    }
-    let name: String = base.chars().take(120).collect();
+    };
     let suffix = Path::new(&name)
         .extension()
         .and_then(|e| e.to_str())
@@ -1385,8 +1452,9 @@ fn upload(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
         .unwrap_or_default();
     let accepted = [".md", ".markdown", ".txt", ".org", ".html", ".htm"];
     if !accepted.contains(&suffix.as_str()) {
+        let shown = if suffix.is_empty() { "(none)".to_string() } else { suffix };
         return (400, "application/json".into(), json!({
-            "error": format!("unsupported type {suffix}"), "accepted": accepted
+            "error": format!("unsupported type {shown}"), "accepted": accepted
         }).to_string().into_bytes());
     }
 
@@ -1643,6 +1711,79 @@ mod tests {
         assert_eq!(v["file"], json!("up-test.md"));
         assert!(st.uploads.join("up-test.md").is_file());
         assert_eq!(v["bytes"], 12);
+    }
+
+    #[test]
+    fn an_upload_with_a_long_name_keeps_its_extension() {
+        // The name was cut at 120 characters before its type was read, so a
+        // long one lost ".md" and was refused as an unsupported type.
+        let st = state();
+        let data = base64::engine::general_purpose::STANDARD.encode("a long name");
+        let name = format!("{}.md", "a".repeat(130));
+        let (code, _, body) = upload(&st, json!({"name": name, "data": data}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        let file = json_body(&body)["file"].as_str().unwrap().to_string();
+        assert!(file.ends_with(".md"), "{file}");
+        assert!(file.chars().count() <= 120, "{} chars", file.chars().count());
+        assert!(st.uploads.join(&file).is_file());
+    }
+
+    #[test]
+    fn an_upload_name_is_made_one_every_system_can_create() {
+        // The Python build cleans what Windows cannot create before a name
+        // reaches the disk; the native one passed the name through.
+        for name in ["report.md", "notes 2026.md", "规格说明.md", "a.b.c.txt"] {
+            assert_eq!(safe_upload_name(name).as_deref(), Some(name), "{name:?}");
+        }
+        assert_eq!(safe_upload_name("../../etc/passwd.txt").as_deref(), Some("passwd.txt"));
+        assert_eq!(safe_upload_name("C:\\Users\\me\\specs\\spec.md").as_deref(), Some("spec.md"));
+        // `<>:"|?*` — a colon is written on Windows as a hidden stream
+        for (given, expected) in [
+            ("report:evil.md", "report_evil.md"),
+            ("q?.md", "q_.md"),
+            ("a*b.txt", "a_b.txt"),
+            ("say \"hi\".md", "say _hi_.md"),
+        ] {
+            assert_eq!(safe_upload_name(given).as_deref(), Some(expected), "{given:?}");
+        }
+        // trailing dots and spaces, which Windows drops from the name
+        assert_eq!(safe_upload_name("report.md...").as_deref(), Some("report.md"));
+        assert_eq!(safe_upload_name("notes.md . . ").as_deref(), Some("notes.md"));
+        assert_eq!(safe_upload_name(":.txt").as_deref(), Some("_.txt"));
+        // counted in characters, and the stem gives way, not the extension
+        let kept = safe_upload_name(&format!("{}.txt", "长".repeat(200))).unwrap();
+        assert!(kept.ends_with(".txt") && kept.chars().count() <= 120, "{kept}");
+    }
+
+    #[test]
+    fn an_upload_name_no_system_can_store_is_refused() {
+        // Devices: an upload called CON.md was the console, wherever the
+        // uploads directory lives
+        for bad in ["CON", "con.md", "NUL.txt", "COM1", "lpt3.txt",
+                    "COM¹.md", "com².txt", "LPT¹.txt", "lpt³.md",
+                    "CONIN$.txt", "CONOUT$.md", "con .txt", "aux  .txt"] {
+            assert_eq!(safe_upload_name(bad), None, "{bad:?}");
+        }
+        for bad in ["a\u{0}b.txt", "a\nb.txt", "a\rb.txt", "a\u{7f}b.txt"] {
+            assert_eq!(safe_upload_name(bad), None, "{bad:?}");
+        }
+        for bad in ["", "  ", ".hidden.md", ".", "..", " . . ", " ... "] {
+            assert_eq!(safe_upload_name(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_upload_is_stored_under_the_name_it_is_reported_as() {
+        let st = state();
+        let data = base64::engine::general_purpose::STANDARD.encode("a colon in the name");
+        let (code, _, body) = upload(&st, json!({"name": "report:evil.md", "data": data}));
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(json_body(&body)["file"], json!("report_evil.md"));
+        assert!(st.uploads.join("report_evil.md").is_file());
+
+        let (code, _, body) = upload(&st, json!({"name": "con.md", "data": data}));
+        assert_eq!(code, 400, "{}", String::from_utf8_lossy(&body));
+        assert!(!st.uploads.join("con.md").exists());
     }
 
     #[test]
