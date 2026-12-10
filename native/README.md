@@ -136,6 +136,14 @@ loci import ./loci-index.jsonl
 loci stats            # confirm the chunk count
 ```
 
+The same `config.toml` keeps working. Its `[store] path` names a directory to
+the Python build (`./chroma_db` by default, and in `config.example.toml`), and
+one SQLite file cannot live there. A directory — one that is there, or one a
+name without an extension means — gets the index beside it as
+`chroma_db.index.db`: nothing is written into the Chroma directory, whichever
+build ran first. A path with an extension is the SQLite file itself, and
+`loci --db` overrides both.
+
 The import carries file hashes and chunk fingerprints, so the next `ingest`
 skips unchanged files instead of re-embedding your whole library. It refuses to
 run when the export's embedding model differs from your `[embed]` config —

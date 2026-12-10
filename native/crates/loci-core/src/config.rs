@@ -241,6 +241,7 @@ impl Config {
         if let Some(home) = &home {
             cfg.anchor_at(home);
         }
+        cfg.place_store_beside_a_directory();
         // An ingest refuses a tokenizer it does not have (`validate`). Search
         // ran on with `default` and said nothing, so the lexical half of a
         // search was not the one the index was built with — for a config
@@ -297,6 +298,37 @@ impl Config {
             );
             self.retrieval.rrf_k = default_rrf();
         }
+    }
+
+    /// A `[store] path` that names a directory is the Python build's Chroma
+    /// store: its default is "./chroma_db", and config.example.toml ships it.
+    /// One SQLite file cannot be opened there — an instance that has run the
+    /// Python build had every native command die with "unable to open
+    /// database file: Error code 14". And run first where nothing was there
+    /// yet, this build made a *file* of that name, after which the Python
+    /// build could not start there ("File exists (os error 17)") with nothing
+    /// to say why.
+    ///
+    /// So a directory — there already, or meant by a name with no extension —
+    /// gets the index beside it, as "<directory>.index.db": the same instance
+    /// directory, so everything that lives beside the store — the memories,
+    /// the icons — stays where it was. A file is the store whatever its name.
+    fn place_store_beside_a_directory(&mut self) {
+        let path = PathBuf::from(&self.store.path);
+        let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+        let a_directory = path.is_dir()
+            || (!path.exists() && Path::new(name.as_ref()).extension().is_none());
+        if !a_directory {
+            return;
+        }
+        let beside = path.with_file_name(format!("{name}.index.db"));
+        eprintln!(
+            "[note] store.path {} is the Python build's directory — this build keeps its index \
+             at {}",
+            path.display(),
+            beside.display()
+        );
+        self.store.path = beside.to_string_lossy().to_string();
     }
 
     /// Resolve every relative configured path against `base`.
@@ -411,6 +443,40 @@ mod tests {
         // `search = -3` used to be a parse error on every command
         assert_eq!(loaded("[top_k]\nsearch = -3\n").retrieval.top_k, 5);
         assert_eq!(loaded("[top_k]\nsearch = 0\n").retrieval.top_k, 5);
+    }
+
+    #[test]
+    fn a_store_path_that_is_a_directory_puts_the_index_beside_it() {
+        // The Python build's store is a directory — "./chroma_db" by default.
+        // One SQLite file cannot be opened at that path.
+        let dir = std::env::temp_dir().join(format!("loci-store-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("chroma_db")).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, format!("[store]\npath = {:?}\n",
+            dir.join("chroma_db").to_string_lossy())).unwrap();
+        let cfg = Config::load_from(&path, None).unwrap();
+        assert_eq!(cfg.store_path(), dir.join("chroma_db.index.db"));
+        // beside: the instance is still the directory that holds them both
+        assert_eq!(cfg.store_path().parent(), Some(dir.as_path()));
+        // a file, or nothing yet, is the store as written
+        std::fs::write(&path, "[store]\npath = \"index.db\"\n").unwrap();
+        let cfg = Config::load_from(&path, None).unwrap();
+        assert_eq!(cfg.store_path(), PathBuf::from("index.db"));
+        // nothing there yet, under a name with no extension: the Python build
+        // makes a directory there, and a file of that name blocks it
+        std::fs::remove_dir_all(dir.join("chroma_db")).unwrap();
+        std::fs::write(&path, format!("[store]\npath = {:?}\n",
+            dir.join("chroma_db").to_string_lossy())).unwrap();
+        let cfg = Config::load_from(&path, None).unwrap();
+        assert_eq!(cfg.store_path(), dir.join("chroma_db.index.db"));
+        assert!(!dir.join("chroma_db").exists());
+        // a file is the store whatever its name
+        std::fs::write(dir.join("plain"), b"").unwrap();
+        std::fs::write(&path, format!("[store]\npath = {:?}\n",
+            dir.join("plain").to_string_lossy())).unwrap();
+        assert_eq!(Config::load_from(&path, None).unwrap().store_path(), dir.join("plain"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

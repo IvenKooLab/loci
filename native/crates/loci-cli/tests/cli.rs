@@ -345,6 +345,47 @@ fn the_top_k_section_of_an_existing_config_is_read() {
 }
 
 #[test]
+fn a_migrated_instance_opens_its_store_beside_the_chroma_directory() {
+    // The Python build keeps a Chroma *directory* where `[store] path` says:
+    // "./chroma_db" by default, and in config.example.toml. An instance that
+    // has run the Python build has one, and every native command died on it:
+    // "open store: unable to open database file: ./chroma_db: Error code 14".
+    let dir = scratch("chroma-dir");
+    std::fs::write(dir.join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::create_dir(dir.join("chroma_db")).unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[store]\npath = \"./chroma_db\"\n", dir.to_string_lossy())).unwrap();
+    let args = ["--config", "config.toml", "--offline", "ingest"];
+    let (ok, text) = loci_from(&dir, &dir, None, &args);
+    assert!(ok, "{text}");
+    assert!(dir.join("chroma_db.index.db").is_file(), "{text}");
+    // the Chroma directory is left to the Python build
+    assert_eq!(std::fs::read_dir(dir.join("chroma_db")).unwrap().count(), 0);
+    let (ok, text) = loci_from(&dir, &dir, None,
+        &["--config", "config.toml", "--offline", "search", "humidity"]);
+    assert!(ok && text.contains("a.md"), "{text}");
+}
+
+#[test]
+fn a_fresh_instance_leaves_the_store_path_to_the_python_build() {
+    // The other order: the native build runs first where nothing is at
+    // `[store] path = "./chroma_db"` yet, and made a *file* of that name —
+    // from then on the Python build could not start there at all
+    // ("InternalError: File exists (os error 17)"), with nothing to say why.
+    let dir = scratch("chroma-fresh");
+    std::fs::write(dir.join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[store]\npath = \"./chroma_db\"\n", dir.to_string_lossy())).unwrap();
+    let args = ["--config", "config.toml", "--offline", "ingest"];
+    let (ok, text) = loci_from(&dir, &dir, None, &args);
+    assert!(ok, "{text}");
+    assert!(dir.join("chroma_db.index.db").is_file(), "{text}");
+    assert!(!dir.join("chroma_db").exists(),
+            "the Python build's store path was taken: {:?}",
+            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —
