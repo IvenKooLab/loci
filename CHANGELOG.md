@@ -227,6 +227,21 @@
   now: the entry is skipped with a warning that quotes it; a value that is no
   number is the default, and it is said. `rrf_k` stays an integer, as the
   Python build insists, so one config ranks the same way in either build
+- **The memories and the wiki were not part of the index**. The Python build
+  indexes the notes loci writes itself — `[memories] path`, `[wiki] path` —
+  whether or not the config lists them, and the native build never read
+  either key: a note put there by hand, by a sync or by the other build was
+  found by no search. Both are read now, with the Python build's defaults,
+  and an ingest scans them
+- **The console built a second index instead of opening the instance's**.
+  With sources configured, `loci gui` made `./loci-demo-notes` its own — the
+  whole corpus embedded into a store of its own again, and a note made in the
+  console invisible to `loci search` and to `loci-mcp`. It opens the
+  instance's index now, and refuses, rather than rebuilds, when started with
+  another embedding model than the index was built with
+- **A harness digest the Python build wrote read as missing**: the table
+  looked beside the store rather than in `[memories] path`, and by a slug
+  that kept ASCII only — a harness named 智谱清言 was looked for as `.md`
 
 ### Fixed (the desktop shell)
 - **A packaged app opened a window on a port nobody served** — the corpus is
