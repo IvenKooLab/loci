@@ -28,6 +28,7 @@ use loci_core::config::Config;
 use loci_core::embed::{EmbedConfig, Embedder, HashEmbedder, HttpEmbedder};
 use loci_core::indexer::{ingest, IngestReport};
 use loci_core::loader::{self, load_one};
+use loci_core::names::{is_device_stem, slugify};
 use loci_core::retriever::{Filters, RetrievalConfig, Retriever};
 use loci_core::store::Store;
 use loci_core::time::{civil_from_unix, stamp};
@@ -1033,28 +1034,6 @@ fn create_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf>
     Ok(path)
 }
 
-/// The title's slug, the way loci.memories.slugify makes it: a run of
-/// anything but letters, digits, `_` and `-` is one `-`, the letters of every
-/// script stay (`架构决策` used to come out as nothing), 48 characters at
-/// most — else "memory".
-fn slugify(text: &str) -> String {
-    let mut slug = String::new();
-    let mut pending_dash = false;
-    for c in text.trim().chars() {
-        if c.is_alphanumeric() || c == '_' || c == '-' {
-            if pending_dash {
-                slug.push('-');
-            }
-            pending_dash = false;
-            slug.push(c);
-        } else {
-            pending_dash = true;
-        }
-    }
-    let slug: String = slug.trim_matches('-').to_lowercase().chars().take(48).collect();
-    if slug.is_empty() { "memory".into() } else { slug }
-}
-
 fn index_one(state: &ConsoleState, path: &Path) -> Result<usize> {
     let doc = load_one(path)
         .context("load document")?
@@ -1374,19 +1353,6 @@ fn memory_delete(state: &ConsoleState, name: &str) -> (u16, String, Vec<u8>) {
 /// An upload name is at most this many characters — the stem gives way, the
 /// extension stays (see [`fit_upload_name`]).
 const UPLOAD_NAME_MAX: usize = 120;
-
-/// Would Windows address a file called `name` as a device? With any
-/// extension, in its superscript spellings, and with the spaces before the
-/// dot that Windows drops.
-fn is_device_stem(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
-    let folded = stem.to_lowercase();
-    let after = |prefix: &str| folded.strip_prefix(prefix).filter(|rest| !rest.is_empty());
-    matches!(folded.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
-        || ["com", "lpt"].iter().any(|prefix| {
-            matches!(after(prefix), Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
-        })
-}
 
 /// `name` within `UPLOAD_NAME_MAX` characters. The stem is cut, the
 /// extension is not: a cut "….tx" or an extension-less file is then refused

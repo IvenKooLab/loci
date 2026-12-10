@@ -618,24 +618,21 @@ pub fn stats(
     out
 }
 
+/// The file the Python build writes a harness's digest to:
+/// `[memories] path`/harness/<the name's slug>.md. This build does not write
+/// digests; it reports the one it finds there.
 fn summary_file(config: &crate::config::Config, name: &str) -> PathBuf {
-    PathBuf::from(&config.store.path)
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join("memories")
+    config
+        .memories_path()
         .join("harness")
-        .join(format!("{}.md", slug(name)))
+        .join(format!("{}.md", digest_slug(name)))
 }
 
-fn slug(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
+/// A digest's file name: the harness's name as `loci.memories.slugify` makes
+/// it — the letters of every script stay, so 智谱清言 is `智谱清言` — made
+/// creatable on Windows as `loci.fsutil.device_safe` makes it.
+fn digest_slug(name: &str) -> String {
+    crate::names::device_safe(&crate::names::slugify(name))
 }
 
 fn stored_fingerprint(path: &Path) -> Option<String> {
@@ -1014,6 +1011,73 @@ mod tests {
         let added = list.iter().find(|h| h.name == "my-tool").unwrap();
         assert_eq!(added.display, "my-tool");
         assert_eq!(added.icon, "🗂️");
+    }
+
+    #[test]
+    fn a_digest_the_python_build_wrote_is_found() {
+        // The table looked in `<the store's directory>/memories/harness/`, so
+        // a digest in a `[memories] path` of the user's own was never seen.
+        let dir = tmpdir("digest");
+        let notes = dir.join("notes");
+        write(&notes.join("a.md"), "one");
+        write(&notes.join("b.md"), "two");
+        let memories = dir.join("elsewhere").join("notes-of-mine");
+        let mut cfg = crate::config::Config::default();
+        cfg.store.path = dir.join("index.db").to_string_lossy().to_string();
+        cfg.memories.path = memories.to_string_lossy().to_string();
+        let store = crate::store::Store::open(cfg.store_path()).unwrap();
+
+        let h = harness("Claude Code", "codex", vec![notes.to_str().unwrap()]);
+        let files = memory_files(&h);
+        let digest = memories.join("harness").join("claude-code.md");
+        write(&digest, &format!("---\nfingerprint: {}\n---\n# Claude Code\n", fingerprint(&files)));
+
+        let row = stats(&cfg, &store, std::slice::from_ref(&h)).remove(0);
+        assert_eq!(row.summary.path, digest.to_string_lossy());
+        assert_eq!(row.summary.status, "fresh");
+
+        // a note changed since: stale, not missing
+        write(&notes.join("b.md"), "two, edited");
+        let row = stats(&cfg, &store, std::slice::from_ref(&h)).remove(0);
+        assert_eq!(row.summary.status, "stale");
+    }
+
+    #[test]
+    fn a_harness_named_in_any_script_finds_its_digest() {
+        // Its slug kept ASCII letters and digits only: a harness named 智谱清言
+        // was looked for as `.md`, and its digest read as missing.
+        let dir = tmpdir("digest-cjk");
+        let notes = dir.join("notes");
+        write(&notes.join("a.md"), "一");
+        let mut cfg = crate::config::Config::default();
+        cfg.store.path = dir.join("index.db").to_string_lossy().to_string();
+        cfg.memories.path = dir.join("memories").to_string_lossy().to_string();
+        let store = crate::store::Store::open(cfg.store_path()).unwrap();
+        let h = harness("智谱清言", "generic", vec![notes.to_str().unwrap()]);
+        let files = memory_files(&h);
+        write(&dir.join("memories").join("harness").join("智谱清言.md"),
+              &format!("fingerprint: {}\n", fingerprint(&files)));
+        let row = stats(&cfg, &store, std::slice::from_ref(&h)).remove(0);
+        assert_eq!(row.summary.status, "fresh");
+    }
+
+    #[test]
+    fn a_digest_is_named_by_the_python_builds_slug() {
+        // `loci.memories.slugify`: a run of anything but word characters and
+        // dashes is one dash, lowercased, 48 characters at the most; then
+        // `fsutil.device_safe`, a `+` in a stem Windows addresses as a device
+        assert_eq!(digest_slug("Claude Code"), "claude-code");
+        assert_eq!(digest_slug("DeepSeek Harness"), "deepseek-harness");
+        assert_eq!(digest_slug("  ZCode  "), "zcode");
+        assert_eq!(digest_slug("a  b---c..d"), "a-b---c-d");
+        assert_eq!(digest_slug("架构决策"), "架构决策");
+        assert_eq!(digest_slug("---"), "memory");
+        assert_eq!(digest_slug(""), "memory");
+        assert_eq!(digest_slug("Con"), "con+");
+        assert_eq!(digest_slug("COM¹"), "com¹+");
+        assert_eq!(digest_slug("conin$"), "conin");
+        assert_eq!(digest_slug("½ Ⅻ ²"), "½-ⅻ-²");
+        assert_eq!(digest_slug(&format!("{} tail", "x".repeat(60))), "x".repeat(48));
     }
 }
 
