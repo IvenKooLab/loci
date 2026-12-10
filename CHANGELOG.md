@@ -165,7 +165,12 @@
 - **Paths and config**: `LOCI_HOME` was never looked at, so each MCP client
   got an instance of its own, reading `./config.toml` from wherever its host
   launched it; `~/` in a configured path was taken literally (a store at
-  `~/index.db` was created under a directory named `~`); `ingest --offline`
+  `~/index.db` was created under a directory named `~`); a source was told
+  from its notes by a plain string prefix — notes are indexed under their
+  canonical path, so one reached through a symlink (`/tmp` on macOS is
+  `/private/tmp`) or spelled with another case showed "0 chunks" in the
+  Sources tab and in its harness row and never got its `chunk_size`, while
+  `…/mini` claimed every chunk of `…/minimax-h3-turing`; `ingest --offline`
   demanded an embedding key; a tokenizer this build does not have was used
   as `default` without a word; an overlap as large as the chunk size made a
   chunk per character, and a size below 1 indexed nothing
