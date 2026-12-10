@@ -247,6 +247,54 @@ fn is_hidden(component: std::path::Component) -> bool {
     matches!(component, std::path::Component::Normal(name) if name.to_string_lossy().starts_with('.'))
 }
 
+/// The spelling the scanner indexes a note under: symlinks resolved, the
+/// on-disk case, `/` between directories. A path that cannot be resolved is
+/// given back with `/` for separators and nothing else done to it.
+pub fn canonical_spelling(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|resolved| {
+            let text = resolved.to_string_lossy();
+            // Windows answers `\\?\C:\…`, a verbatim path; the prefix is no
+            // part of the name
+            let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+            text.replace('\\', "/")
+        })
+        .unwrap_or_else(|_| path.replace('\\', "/"))
+}
+
+/// Is a chunk's source `root` itself, or something below it? Either side may
+/// be spelled as configured: both are read in the spelling `canonical_spelling`
+/// gives before they are compared.
+///
+/// Two ways this went wrong as a plain string prefix. A root `…/mini` claimed
+/// every chunk of the sibling `…/minimax-h3-turing`: the boundary is a
+/// directory's. And the scanner indexes a note under its canonical path,
+/// which is not the path as configured when that one runs through a symlink
+/// (`/tmp` on macOS is `/private/tmp`) or spells the directory with another
+/// case on a volume that folds it — so a source that was indexed and
+/// searchable showed "0 chunks", and its `chunk_size` never reached its notes.
+pub fn source_under(source: &str, root: &str) -> bool {
+    under_canonical(&canonical_spelling(source), &canonical_spelling(root))
+}
+
+fn under_canonical(source: &str, root: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    #[cfg(windows)]
+    let (source, root) = (source.to_lowercase(), root.to_lowercase());
+    source == root || source.starts_with(&format!("{root}/"))
+}
+
+/// How many of `per_source` — chunk counts by source path — came from `root`
+/// itself or from something below it.
+pub fn chunks_under(per_source: &[(String, usize)], root: &str) -> usize {
+    let root = canonical_spelling(root);
+    per_source
+        .iter()
+        .filter(|(source, _)| under_canonical(&canonical_spelling(source), &root))
+        .map(|(_, n)| *n)
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +371,44 @@ mod tests {
         assert_eq!(tag_text("say \"hi\""), "say \"hi\"");
         assert_eq!(tag_text("   "), "");
         assert_eq!(tag_text(&"x".repeat(100)), "x".repeat(60));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chunks_are_counted_by_canonical_path_and_directory_boundary() {
+        let dir = std::env::temp_dir().join(format!("loci-under-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mini = dir.join("mini");
+        let sibling = dir.join("minimax-h3-turing");
+        for root in [&mini, &sibling] {
+            std::fs::create_dir_all(root).unwrap();
+            std::fs::write(root.join("a.md"), "body").unwrap();
+        }
+        std::os::unix::fs::symlink(&mini, dir.join("again")).unwrap();
+        let said = |p: &Path| p.to_string_lossy().to_string();
+        let per: Vec<(String, usize)> = vec![
+            (canonical_spelling(&said(&mini.join("a.md"))), 2),
+            (canonical_spelling(&said(&sibling.join("a.md"))), 3),
+        ];
+
+        assert_eq!(chunks_under(&per, &said(&mini)), 2, "the sibling's chunks were claimed");
+        assert_eq!(chunks_under(&per, &said(&sibling)), 3);
+        assert_eq!(chunks_under(&per, &said(&dir)), 5);
+        assert_eq!(chunks_under(&per, &said(&mini.join("a.md"))), 2, "a single-file root");
+        assert_eq!(chunks_under(&per, &said(&dir.join("again"))), 2, "through a symlink");
+        assert_eq!(chunks_under(&per, &said(&dir.join("min"))), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_boundary_is_a_directory() {
+        assert!(source_under("/notes/a.md", "/notes"));
+        assert!(source_under("/notes", "/notes"));
+        assert!(source_under("/notes", "/notes/"));
+        assert!(source_under("/notes.md", "/"));          // the root directory holds everything
+        assert!(!source_under("/notes2/a.md", "/notes"));
+        assert!(!source_under("/notes.md", "/notes"));
+        assert!(!source_under("notes.md", "/"));          // a relative path is under no absolute root
     }
 
     #[test]

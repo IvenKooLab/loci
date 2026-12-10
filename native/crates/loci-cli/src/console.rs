@@ -759,12 +759,7 @@ fn route(state: &ConsoleState, method: &str, path: &str, query: &str,
             println!("loci: sources requested (root: {})", state.root.display());
             let sources: Vec<Value> = state.cfg.sources.iter().map(|s| {
                 let path = s.path.clone();
-                let chunks: usize = per
-                    .iter()
-                    .filter(|(src, _)| src.starts_with(&path))
-                    .map(|(_, n)| *n)
-                    .sum();
-                json!({"path": path, "chunks": chunks})
+                json!({"path": path, "chunks": loader::chunks_under(&per, &path)})
             }).collect();
             (200, "application/json".into(), json!({
                 "sources": sources,
@@ -1960,6 +1955,35 @@ mod tests {
         assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
         assert!(json_body(&body)["hits"].as_array().unwrap().is_empty(),
                 "the deleted note is back: {}", String::from_utf8_lossy(&body));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_source_reached_through_a_symlink_counts_its_chunks() {
+        // The scanner indexes a note under its canonical path, and a source
+        // was counted by comparing that with the path as configured — as a
+        // plain string prefix. Reached through a symlink (`/tmp` on macOS is
+        // `/private/tmp`), or spelled with another case on a volume that
+        // folds it, the two never matched: the Sources tab said "0 chunks"
+        // for a source that was indexed and searchable. The Python build
+        // normalizes both sides (Brain.chunks_for).
+        let mut st = state();
+        let real = st.root.join("real notes");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.md"), "# A\n\nhumidity sensor notes").unwrap();
+        std::os::unix::fs::symlink(&real, st.root.join("link")).unwrap();
+        let source = |path: std::path::PathBuf| loci_core::config::SourceConfig {
+            path: path.to_string_lossy().to_string(), chunk_size: None, chunk_overlap: None };
+        st.cfg.sources = vec![source(real.clone()), source(st.root.join("link"))];
+        let (code, _, body) = route(&st, "POST", "/ingest", "", json!({}), Instant::now());
+        assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+
+        let (code, _, body) = route(&st, "GET", "/sources", "", json!({}), Instant::now());
+        assert_eq!(code, 200);
+        let listed = json_body(&body)["sources"].as_array().unwrap().clone();
+        assert_eq!(listed[0]["path"], real.to_string_lossy().to_string(), "shown as configured");
+        assert_eq!(listed[0]["chunks"], 1, "…and counted: {}", String::from_utf8_lossy(&body));
+        assert_eq!(listed[1]["chunks"], 1, "through the link too: {}", String::from_utf8_lossy(&body));
     }
 
     #[test]

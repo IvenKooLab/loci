@@ -182,8 +182,11 @@ pub fn ingest(
 }
 
 fn chunk_params(cfg: &Config, path: &str) -> (usize, usize) {
+    // `path` is the note's canonical path and the source is spelled as
+    // configured; `source_under` puts them on one footing and stops at a
+    // directory boundary
     for source in &cfg.sources {
-        if path.starts_with(&source.path) {
+        if crate::loader::source_under(path, &source.path) {
             return (
                 source.chunk_size.unwrap_or(cfg.chunk.size),
                 source.chunk_overlap.unwrap_or(cfg.chunk.overlap),
@@ -252,6 +255,52 @@ mod tests {
         let r = ingest(&cfg, &mut store, &emb, false).unwrap();
         assert_eq!(r.updated, 1);
         assert_eq!(store.count().unwrap(), 2, "no duplicate rows");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sources_chunk_size_reaches_its_own_notes_and_no_others() {
+        // The per-source `chunk_size` was picked with a plain prefix of the
+        // path as configured. Notes are indexed under their canonical path,
+        // so a source reached through a symlink got the default size for all
+        // of them — and a source `…/notes` handed its size to every note of
+        // `…/notes-archive`.
+        let dir = tempdir("sizes");
+        let notes = dir.join("notes");
+        let archive = dir.join("notes-archive");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::create_dir_all(&archive).unwrap();
+        let long = "word ".repeat(60);
+        std::fs::write(notes.join("a.md"), &long).unwrap();
+        std::fs::write(archive.join("b.md"), &long).unwrap();
+        std::os::unix::fs::symlink(&notes, dir.join("link")).unwrap();
+        let source = |path: &Path, size: Option<usize>| crate::config::SourceConfig {
+            path: path.to_string_lossy().to_string(),
+            chunk_size: size,
+            chunk_overlap: size.map(|_| 0),
+        };
+        let emb = HashEmbedder::default();
+        let chunks_of = |cfg: &Config, db: &Path, note: &Path| -> usize {
+            let mut store = Store::open(db).unwrap();
+            ingest(cfg, &mut store, &emb, true).unwrap();
+            store
+                .texts_of(&note.canonicalize().unwrap().to_string_lossy())
+                .unwrap()
+                .len()
+        };
+
+        let mut cfg = Config::default();
+        cfg.embed.api_key = "test".into();
+        cfg.sources = vec![source(&dir.join("link"), Some(50))];
+        assert_eq!(chunks_of(&cfg, &dir.join("one.db"), &notes.join("a.md")), 6,
+                   "the size did not reach the notes through the symlink");
+
+        let mut cfg = Config::default();
+        cfg.embed.api_key = "test".into();
+        cfg.sources = vec![source(&notes, Some(50)), source(&archive, None)];
+        assert_eq!(chunks_of(&cfg, &dir.join("two.db"), &notes.join("a.md")), 6);
+        assert_eq!(chunks_of(&cfg, &dir.join("two.db"), &archive.join("b.md")), 1,
+                   "the neighbour's size was handed to it");
     }
 
     #[test]

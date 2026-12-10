@@ -556,15 +556,15 @@ pub fn stats(
     store: &crate::store::Store,
     harnesses: &[Harness],
 ) -> Vec<HarnessStats> {
-    let per_source = store.per_source().unwrap_or_default();
+    let per_source: Vec<(String, usize)> = store.per_source().unwrap_or_default().into_iter().collect();
     let mut out = Vec::new();
     for h in harnesses {
         let files = memory_files(h);
-        let prefixes: Vec<String> = h.roots.iter().map(|r| root_prefix(r)).collect();
-        let chunks = per_source
+        // the root's own chunks, and only those: see loader::source_under
+        let chunks: usize = h
+            .roots
             .iter()
-            .filter(|(src, _)| prefixes.iter().any(|p| src.starts_with(p)))
-            .map(|(_, n)| *n)
+            .map(|r| crate::loader::chunks_under(&per_source, &root_prefix(r)))
             .sum();
         let mut chars = 0u64;
         let mut last: Option<f64> = None;
@@ -860,6 +860,61 @@ mod tests {
         // directory, not nothing
         assert_eq!(split("/notes/*.md"), ("/notes".into(), "*.md".into()));
         assert_eq!(split("/*.md"), ("/".into(), "*.md".into()));
+    }
+
+    #[test]
+    fn a_harness_counts_the_chunks_under_its_roots_and_no_others() {
+        // A plain prefix let the root `…/mini` claim every chunk of the
+        // sibling `…/minimax-h3-turing` — the bug the Python build fixed in
+        // its own harness stats ("chunk attribution had no directory
+        // boundary"); this one was not looked at. And a root reached through
+        // a symlink did not match the canonical path its own notes are
+        // indexed under, so it counted none of them.
+        let dir = tmpdir("attribution");
+        let mini = dir.join("mini");
+        let sibling = dir.join("minimax-h3-turing");
+        let note_of = |root: &Path| {
+            let note = root.join("a.md");
+            write(&note, "# A\n\nbody");
+            note
+        };
+        let theirs = note_of(&mini);
+        note_of(&sibling);
+        std::os::unix::fs::symlink(&mini, dir.join("again")).unwrap();
+
+        let mut cfg = crate::config::Config::default();
+        cfg.store.path = dir.join("index.db").to_string_lossy().to_string();
+        let store = crate::store::Store::open(cfg.store_path()).unwrap();
+        let index = |note: &Path, chunks: usize| {
+            let text: Vec<(String, String)> =
+                (0..chunks).map(|_| (String::from("text"), String::new())).collect();
+            let vectors = vec![vec![0.25, 0.5]; chunks];
+            store.upsert_source(&crate::store::SourceWrite {
+                source: &note.canonicalize().unwrap().to_string_lossy(),
+                file_hash: "h", mtime: 0.0, tags: "",
+                chashes: &vec![String::new(); chunks],
+                chunks: &text, vectors: &vectors, links: &[],
+            }).unwrap();
+        };
+        index(&theirs, 2);
+        index(&sibling.join("a.md"), 3);
+
+        let rows = |roots: Vec<&str>| {
+            let h = harness("tool", "generic", roots);
+            stats(&cfg, &store, std::slice::from_ref(&h)).remove(0)
+        };
+        // as configured; the temp dir itself lies behind a symlink on macOS
+        let as_configured = rows(vec![mini.to_str().unwrap()]);
+        assert_eq!((as_configured.files, as_configured.chunks), (1, 2),
+                   "the notes are indexed under their canonical path");
+        // the boundary is a directory's: `…/mini` is not `…/minimax-h3-turing`
+        let canonical = mini.canonicalize().unwrap();
+        let by_canonical = rows(vec![canonical.to_str().unwrap()]);
+        assert_eq!((by_canonical.files, by_canonical.chunks), (1, 2),
+                   "the sibling's chunks were claimed");
+        // …and through a symlink of its own
+        let by_link = rows(vec![dir.join("again").to_str().unwrap()]);
+        assert_eq!((by_link.files, by_link.chunks), (1, 2), "through a symlink");
     }
 
     #[test]
