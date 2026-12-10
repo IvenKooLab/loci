@@ -4,11 +4,13 @@
 //! the Python build serves; this module implements the API surface it already
 //! speaks, so the UI is identical and the backend is pure Rust.
 //!
-//! Tabs whose backend features are not ported yet (Harnesses, the memory graph)
-//! render the console's own empty states — the frontend was built to degrade
-//! like that, so nothing here fakes data.
+//! Harness stats and the memory graph are live here. What is not ported yet —
+//! browsing a harness's files, writing its digest — is said plainly to the
+//! frontend, which renders its own empty states: nothing here fakes data.
 //!
-//! Loopback-only, anonymous admin — same trust model as the Python build.
+//! Loopback-only, anonymous admin — same trust model as the Python build,
+//! guarded the same way: a request that carries no token has to come from
+//! the console's own origin.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};

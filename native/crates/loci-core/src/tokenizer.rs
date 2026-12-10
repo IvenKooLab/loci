@@ -74,8 +74,6 @@ fn default_tokens(text: &str) -> Vec<String> {
     out
 }
 
-/// default, plus the joined spelling of hyphenated compounds so a `wifi`
-/// query finds `Wi-Fi`.
 /// `default`, plus each identifier kept whole.
 ///
 /// `default` splits on every non-alphanumeric run, so `user_id`, `user-id`
@@ -137,6 +135,8 @@ pub(crate) fn identifier_runs(lowered: &str) -> Vec<String> {
     out
 }
 
+/// `default`, plus the joined spelling of hyphenated compounds so a `wifi`
+/// query finds `Wi-Fi`.
 fn hyphen_join_tokens(text: &str) -> Vec<String> {
     let mut out = default_tokens(text);
     let lowered = text.to_lowercase();
