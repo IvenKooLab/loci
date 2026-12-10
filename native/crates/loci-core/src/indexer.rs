@@ -56,8 +56,10 @@ pub fn ingest(
     force: bool,
 ) -> Result<IngestReport> {
     // Missing vaults must not look like deleted documents to the prune step.
+    // A source may be one file, as in the Python build's scanner.
     for source in &cfg.sources {
-        if !Path::new(&source.path).is_dir() {
+        let path = Path::new(&source.path);
+        if !path.is_dir() && !path.is_file() {
             anyhow::bail!("source directory unavailable; index left unchanged: {}", source.path);
         }
     }

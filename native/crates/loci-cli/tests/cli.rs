@@ -246,6 +246,31 @@ fn a_harness_root_given_as_a_bare_glob_starts_where_the_command_runs() {
 }
 
 #[test]
+fn a_source_that_names_one_file_is_indexed() {
+    // "A path may name one file", says the Python build's scanner — and a
+    // fix there made it true. This build refused such a source as a
+    // directory that was unavailable: `loci ingest` indexed nothing, of any
+    // source, and said the index was left unchanged.
+    let dir = scratch("single-file");
+    std::fs::write(dir.join("one.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n", dir.join("one.md").to_string_lossy())).unwrap();
+
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    assert!(text.contains("1 added"), "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok && text.contains("one.md"), "{text}");
+
+    // a source that is not there at all is still refused, index unchanged
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n", dir.join("gone.md").to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("unavailable"), "{text}");
+}
+
+#[test]
 fn a_tokenizer_this_build_does_not_have_is_said_not_slipped_past() {
     // `jieba` is the Python build's fourth tokenizer. Configured, the native
     // build ranked by keywords with `default` instead and said nothing —
