@@ -1410,6 +1410,17 @@ fn upload(state: &ConsoleState, body: Value) -> (u16, String, Vec<u8>) {
             }).to_string().into_bytes())
         }
         Err(e) => {
+            if e.downcast_ref::<loci_core::store::EmbedModelChanged>().is_some() {
+                // The index was built with another model: the file is fine,
+                // only the index lags. Keep it — and point at the rebuild, as
+                // the Python console does (it used to delete the upload too).
+                state.log_audit("upload", &format!("{name} (stored, not indexed)"));
+                return (409, "application/json".into(), json!({
+                    "error": format!("{e:#}"),
+                    "file": dest.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    "stored": true
+                }).to_string().into_bytes());
+            }
             std::fs::remove_file(&dest).ok();   // no orphan pretending to be indexed
             (400, "application/json".into(), json!({"error": format!("{e:#}")}).to_string().into_bytes())
         }
@@ -1972,6 +1983,41 @@ mod tests {
         assert_eq!(title("quoted.md"), "Draft #2");
         assert_eq!(title("url.md"), "https://x.io/#a");
         assert_eq!(title("csharp.md"), "C# notes");
+    }
+
+    #[test]
+    fn an_upload_the_index_refuses_over_the_model_is_kept_and_said() {
+        // "embedding model changed" is a statement about the index, not
+        // about the file: the file is fine, and only the index lags. The
+        // upload was taken back off the disk with a 400 — the Python
+        // console's old behaviour, which it replaced with a 409 that keeps
+        // the file and points at the rebuild.
+        let st = state();
+        let store = Store::open(&st.db).unwrap();
+        store.set_meta("embed_model", "another-model").unwrap();
+        let (chunks, chashes, vectors) = (
+            vec![("old".to_string(), String::new())],
+            vec!["c".to_string()],
+            vec![vec![0.5; 8]],
+        );
+        store.upsert_source(&loci_core::store::SourceWrite {
+            source: "/old.md", file_hash: "h", mtime: 0.0, tags: "",
+            chunks: &chunks, chashes: &chashes, vectors: &vectors, links: &[],
+        }).unwrap();
+
+        let data = "aHVtaWRpdHkgbm90ZXM=";                      // "humidity notes"
+        let (code, _, body) = upload(&st, json!({"name": "kept.md", "data": data}));
+        assert_eq!(code, 409, "{}", String::from_utf8_lossy(&body));
+        let said = json_body(&body);
+        assert_eq!(said["stored"], true, "{said}");
+        assert_eq!(said["file"], "kept.md", "{said}");
+        assert!(said["error"].as_str().unwrap().contains("--force"), "{said}");
+        assert!(st.uploads.join("kept.md").is_file(), "the upload was deleted");
+
+        // a failure that is about the file still takes it back off the disk
+        let (code, _, body) = upload(&st, json!({"name": "blank.md", "data": "ICAgIA=="}));
+        assert_eq!(code, 400, "{}", String::from_utf8_lossy(&body));
+        assert!(!st.uploads.join("blank.md").exists());
     }
 
     #[test]

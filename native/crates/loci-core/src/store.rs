@@ -68,6 +68,21 @@ fn blob_to_f32(b: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+/// The index was built with another embedding model — a statement about the
+/// index, not about whatever was being written into it. A caller that holds
+/// a user's file keeps it: deleting an upload over a config mismatch was the
+/// old behaviour, in the Python console too.
+#[derive(Debug)]
+pub struct EmbedModelChanged(pub String);
+
+impl std::fmt::Display for EmbedModelChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EmbedModelChanged {}
+
 impl Store {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
@@ -149,9 +164,12 @@ impl Store {
     /// (`Store.ensure_embed`).
     pub fn require_embed(&self, model: &str) -> Result<()> {
         match self.built_with()? {
-            Some(previous) if previous != model => anyhow::bail!(
-                "embedding model changed: index was built with {previous}, config now has {model}. \
-                 Re-run with --force to rebuild the index from scratch."
+            Some(previous) if previous != model => Err(
+                EmbedModelChanged(format!(
+                    "embedding model changed: index was built with {previous}, config now has \
+                     {model}. Re-run with --force to rebuild the index from scratch."
+                ))
+                .into(),
             ),
             _ => Ok(()),
         }
