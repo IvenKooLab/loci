@@ -315,13 +315,82 @@ fn scan_root(root: &Path, kind: &str) -> BTreeSet<PathBuf> {
     found
 }
 
-/// Minimal glob: `*`, `**` and literal path segments. Enough for the presets
-/// and for `paths = ["~/vault/**/*.md"]`, without pulling in a dependency.
+/// A small glob: `*`, `?`, `[…]`, `**` and literal path segments. Enough for
+/// the presets and for `paths = ["~/vault/**/[0-9]*.md"]`, without pulling in
+/// a dependency.
 pub fn glob_files(base: &Path, pattern: &str) -> BTreeSet<PathBuf> {
     let mut out = BTreeSet::new();
     let parts: Vec<&str> = pattern.split('/').collect();
     walk(base, &parts, &mut out);
     out
+}
+
+/// Does `name` match one segment of a glob: `*`, `?`, a `[…]` class (a list,
+/// a range `a-b`, `!` first to negate) — or a letter? A `[` that opens no
+/// class is a letter, as it is to Python's glob.
+fn segment_matches(pattern: &[char], name: &[char]) -> bool {
+    let (head, rest) = match pattern.split_first() {
+        Some(split) => split,
+        None => return name.is_empty(),
+    };
+    let first = name.first().copied();
+    let then = |tail: &[char]| {
+        name.split_first().is_some_and(|(_, after)| segment_matches(tail, after))
+    };
+    match head {
+        '*' => segment_matches(rest, name) || then(pattern),
+        '?' => !name.is_empty() && then(rest),
+        '[' => match class(rest) {
+            // `a[!].md` asks for a character that is not one of none
+            Some(Class { negated: true, items, .. }) if items.is_empty() => false,
+            Some(opened) => first.is_some_and(|c| {
+                opened.holds(c) && segment_matches(&rest[opened.used..], &name[1..])
+            }),
+            None => first == Some('[') && then(rest),
+        },
+        &letter => first == Some(letter) && then(rest),
+    }
+}
+
+/// The class a `[` opens.
+struct Class {
+    negated: bool,
+    /// `(low, high)` — one character wide for a letter
+    items: Vec<(char, char)>,
+    /// how much of the pattern it takes, closing `]` included
+    used: usize,
+}
+
+impl Class {
+    fn holds(&self, c: char) -> bool {
+        let inside = self.items.iter().any(|&(lo, hi)| lo <= c && c <= hi);
+        inside != self.negated
+    }
+}
+
+/// Read the class that follows a `[`. `None` when it never closes.
+fn class(pattern: &[char]) -> Option<Class> {
+    // the first character after `[` is content, so `[]]` is the class of `]`
+    let close = pattern.iter().enumerate().skip(1).find(|(_, c)| **c == ']').map(|(i, _)| i)?;
+    let mut content = &pattern[..close];
+    let mut negated = false;
+    if content.first() == Some(&'!') {
+        negated = true;
+        content = &content[1..];
+    }
+    let mut items = Vec::new();
+    let mut i = 0;
+    while i < content.len() {
+        // `a-b` is a range; a `-` that ends the content is a letter
+        if i + 2 < content.len() && content[i + 1] == '-' {
+            items.push((content[i], content[i + 2]));
+            i += 3;
+        } else {
+            items.push((content[i], content[i]));
+            i += 1;
+        }
+    }
+    Some(Class { negated, items, used: close + 1 })
 }
 
 /// A wildcard never names what starts with a dot — Python's globs do not
@@ -362,17 +431,12 @@ fn walk(dir: &Path, parts: &[&str], out: &mut BTreeSet<PathBuf>) {
         }
         return;
     }
-    if head.contains('*') {
-        // split "pre*suf"; `*.md` gives ("", ".md"), so both empty is a
-        // wildcard for everything — check that case explicitly
-        let (prefix, suffix) = match head.split_once('*') {
-            Some((pre, suf)) => (pre, suf),
-            None => (*head, ""),
-        };
+    if is_glob(head) {
+        let pattern: Vec<char> = head.chars().collect();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if is_dot_str(&name) || !name.starts_with(prefix) || !name.ends_with(suffix) {
+                if is_dot_str(&name) || !segment_matches(&pattern, &name.chars().collect::<Vec<_>>()) {
                     continue;
                 }
                 let path = entry.path();
@@ -684,6 +748,54 @@ mod tests {
         let spelled = format!("{}/**/*.md", dir.display());
         assert_eq!(names(vec![&spelled]),
                    vec!["a.md".to_string(), "sub/deep/z.md".into(), "sub/keep.md".into()]);
+    }
+
+    #[test]
+    fn a_root_may_use_the_other_wildcards_a_glob_has() {
+        // `is_glob` sends a root with `?` or `[` down the glob path, and the
+        // walk then read both as letters of a name: `~/notes/?.md` and
+        // `~/notes/[ab]*.md` matched nothing, without a word. The glob the
+        // Python build uses for these roots has both, and `[!…]`.
+        let dir = tmpdir("wildcards");
+        for rel in ["a.md", "ab.md", "ac.md", "ad.md", "b.md", "x-a-b.md", "[odd].md",
+                    "a[.md", "sub/s.md"] {
+            write(&dir.join(rel), "x");
+        }
+        let found = |tail: &str| -> Vec<String> {
+            let pattern = format!("{}/{}", dir.display(), tail);
+            memory_files(&harness("h", "generic", vec![pattern.as_str()]))
+                .iter()
+                .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().to_string())
+                .collect()
+        };
+        // every expectation below is what Python's glob returns for the same
+        // directory and pattern
+        assert_eq!(found("?.md"), ["a.md", "b.md"]);
+        assert_eq!(found("[ab].md"), ["a.md", "b.md"]);
+        assert_eq!(found("[!a]*.md"), ["[odd].md", "b.md", "x-a-b.md"]);
+        assert_eq!(found("a[bd].md"), ["ab.md", "ad.md"]);
+        assert_eq!(found("a[b-d].md"), ["ab.md", "ac.md", "ad.md"]);
+        assert_eq!(found("a[!b].md"), ["a[.md", "ac.md", "ad.md"]);
+        assert_eq!(found("s?b/*.md"), ["sub/s.md"]);
+        // a `[` that opens no class is a letter of the name
+        assert_eq!(found("a[.md"), ["a[.md"]);
+    }
+
+    #[test]
+    fn the_class_edge_cases_are_python_s() {
+        let matches = |pattern: &str, name: &str| {
+            segment_matches(&pattern.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
+        };
+        // `[]…]`: the first character after `[` is content, so this holds `]`
+        assert!(matches("a[]b].md", "a].md") && matches("a[]b].md", "ab.md"));
+        // `[!]` asks for a character that is not one of none
+        assert!(!matches("a[!].md", "ab.md") && !matches("a[!].md", "a].md"));
+        assert!(matches("a[--b].md", "ab.md")); // the range `-` to `b` holds `a`
+        assert!(matches("a[^b].md", "ab.md") && matches("a[^b].md", "a^.md")); // `^` is a letter
+        assert!(!matches("a[^b].md", "ac.md"));
+        assert!(matches("*", "") && matches("**", "") && !matches("?", ""));
+        assert!(matches("a*b*c.md", "a-x-b-y-c.md"));
+        assert!(!matches("a*b*c.md", "acbxx.md"));
     }
 
     #[test]
