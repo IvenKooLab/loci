@@ -72,7 +72,8 @@ enum Cmd {
     Doctor,
     /// the web console, served by this binary
     Gui {
-        /// corpus / index directory (default: the bundled demo corpus)
+        /// a corpus directory of the console's own (default: the instance's
+        /// index where sources are configured, else ./loci-demo-notes)
         #[arg(long)]
         dir: Option<PathBuf>,
         /// port to listen on
@@ -217,8 +218,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
 
         Cmd::Gui { dir, port } => {
-            let root = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("loci-demo-notes"));
-            loci_cli::console::serve(root, port, cfg, cli.offline).map(|_| ExitCode::SUCCESS)
+            // `--dir` is a corpus of the console's own. Without it, sources
+            // configured means the instance's index; none means the demo.
+            match dir {
+                Some(root) => loci_cli::console::serve(root, port, cfg, cli.offline),
+                None if cfg.sources.is_empty() => loci_cli::console::serve(
+                    std::env::current_dir().unwrap_or_default().join("loci-demo-notes"),
+                    port,
+                    cfg,
+                    cli.offline,
+                ),
+                None => loci_cli::console::serve_instance(port, cfg, cli.offline),
+            }
+            .map(|_| ExitCode::SUCCESS)
         }
 
 

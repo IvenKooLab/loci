@@ -84,6 +84,13 @@ cargo run -p loci-cli -- search "why did we drop the BME280"
 cargo run -p loci-cli -- doctor
 ```
 
+`loci gui` then opens that instance's own index — the one `ingest`, `search`
+and `loci-mcp` use — so a note made in the console is found by all of them.
+Start it with the index's embedding model: opened with another (`--offline`
+over an index built with a real one), it refuses rather than rebuild. With no
+sources configured it serves the demo corpus.
+
+
 ## Harness discovery
 
 `loci harness` reports the memory directories of the AI coding tools installed

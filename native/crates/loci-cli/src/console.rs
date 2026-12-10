@@ -155,29 +155,70 @@ pub fn corpus_root(
     }
 }
 
-/// Bind a port and serve the console. Kept for the CLI (`loci gui`), which
-/// owns the port from start to finish. Callers that need to know the bound
-/// port *before* the server starts (the desktop shell) must use `serve_bound`
-/// with their own listener — binding, dropping it, then binding again is a
-/// TOCTOU race that can hand the port to another process.
+/// Bind a port and serve the console over the demo corpus in `root`. Kept
+/// for the CLI (`loci gui --dir …`), which owns the port from start to
+/// finish. Callers that need to know the bound port *before* the server
+/// starts (the desktop shell) must use `serve_bound` with their own listener
+/// — binding, dropping it, then binding again is a TOCTOU race that can hand
+/// the port to another process.
 pub fn serve(root: PathBuf, port: u16, cfg: Config, offline: bool) -> Result<()> {
-    let listener = TcpListener::bind(("127.0.0.1", port)).with_context(|| {
-        format!("cannot listen on 127.0.0.1:{port} — another instance may be running")
-    })?;
+    let listener = bind(port)?;
     serve_bound(root, listener, cfg, offline)
+}
+
+/// Bind a port and serve the console over an instance's own index: the store
+/// the `loci` command and `loci-mcp` read, with the memories where the
+/// config keeps them and the uploads inside them.
+///
+/// With sources configured, `loci gui` used to build a second index of its
+/// own under `./loci-demo-notes` — embedding the whole corpus again — and a
+/// note made in the console was invisible to every other way in. The README
+/// calls the console a front-end to the index; this is that.
+pub fn serve_instance(port: u16, cfg: Config, offline: bool) -> Result<()> {
+    let store = cfg.store_path();
+    let root = store
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let listener = bind(port)?;
+    serve_over(Some((store, cfg.memories_path())), root, listener, cfg, offline)
+}
+
+fn bind(port: u16) -> Result<TcpListener> {
+    TcpListener::bind(("127.0.0.1", port)).with_context(|| {
+        format!("cannot listen on 127.0.0.1:{port} — another instance may be running")
+    })
 }
 
 /// Serve on an already-bound listener. The port stays reserved across the
 /// handoff, so there is no window for another process to steal it.
-pub fn serve_bound(root: PathBuf, listener: TcpListener, mut cfg: Config,
+pub fn serve_bound(root: PathBuf, listener: TcpListener, cfg: Config,
                    offline: bool) -> Result<()> {
+    serve_over(None, root, listener, cfg, offline)
+}
+
+/// `instance` is the store and the memories directory of an instance the
+/// console is a front-end to. `None` is a corpus of the console's own — the
+/// demo — whose index lives inside it and follows whatever embedder the
+/// console opens with.
+fn serve_over(instance: Option<(PathBuf, PathBuf)>, root: PathBuf, listener: TcpListener,
+              mut cfg: Config, offline: bool) -> Result<()> {
     let port = listener.local_addr()?.port();
     std::fs::create_dir_all(&root)?;
-    let memories = root.join("memories");
-    let uploads = root.join("uploads");
+    let instance_mode = instance.is_some();
+    let (memories, uploads, db) = match instance {
+        Some((db, memories)) => {
+            // uploads live inside the memories, as in the Python build: an
+            // uploaded file is a note from then on
+            let uploads = memories.join("uploads");
+            (memories, uploads, db)
+        }
+        None => (root.join("memories"), root.join("uploads"), root.join(".index.db")),
+    };
     std::fs::create_dir_all(&memories)?;
+    std::fs::create_dir_all(&uploads)?;
 
-    let db = root.join(".index.db");
     let store = Store::open(&db)?;
 
     let use_offline = offline || cfg.embed.api_key.is_empty();
@@ -201,21 +242,51 @@ pub fn serve_bound(root: PathBuf, listener: TcpListener, mut cfg: Config,
         });
     }
 
-    let report = startup_ingest(&ingest_config(&cfg, &memories, &uploads), &db, embedder.as_ref())?;
+    let indexed = &ingest_config(&cfg, &memories, &uploads);
+    let report = if instance_mode {
+        startup_ingest_instance(indexed, &db, embedder.as_ref())
+    } else {
+        startup_ingest(indexed, &db, embedder.as_ref())
+    };
+    // Opened with another embedding model than the instance's index was
+    // built with — `--offline` over a real one, a key missing from this
+    // shell. The index is not the console's to rebuild, and searching it
+    // with another model's query vector ranks nothing correctly: say what
+    // the console has to be started with, and leave the index as it is.
+    let report = match report {
+        Err(e) if e.downcast_ref::<loci_core::store::EmbedModelChanged>().is_some() => anyhow::bail!(
+            "the index at {} was built with another embedding model than this console would \
+             search it with. A console does not rebuild an instance's index: start it with \
+             that model's key — [embed] in the config, or BRAIN_EMBED_API_KEY — and not \
+             with --offline.",
+            db.display()
+        ),
+        other => other?,
+    };
     let chunks_total = store.count()?;
 
     let url = format!("http://127.0.0.1:{port}/ui");
     println!("loci gui — {url}");
-    println!(
-        "  corpus {} · {} files · {} chunks (indexed)",
-        root.display(),
-        report.added,
-        chunks_total
-    );
+    if instance_mode {
+        println!(
+            "  index    {}  ({} chunks; {} added on this start)",
+            db.display(),
+            chunks_total,
+            report.added
+        );
+        println!("  memories {}", memories.display());
+    } else {
+        println!(
+            "  corpus {} · {} files · {} chunks (indexed)",
+            root.display(),
+            report.added,
+            chunks_total
+        );
+    }
     println!(
         "  retrieval {}",
         if use_offline {
-            "keyword only (BM25) — offline demo corpus".to_string()
+            "keyword only (BM25) — offline".to_string()
         } else {
             "hybrid (vector + BM25)".to_string()
         }
@@ -851,6 +922,15 @@ fn startup_ingest(cfg: &Config, db: &Path, embedder: &dyn Embedder) -> Result<In
     let mut store = Store::open(db)?;
     let rebuild = store.built_with()?.is_some_and(|model| model != embedder.model());
     ingest(cfg, &mut store, embedder, rebuild)
+}
+
+/// The ingest a console start-up runs over an instance's index: an ordinary
+/// incremental one. Opened with another embedding model than the index was
+/// built with, it refuses, as every ingest does — the demo index is small and
+/// the console's own; an instance's is neither.
+fn startup_ingest_instance(cfg: &Config, db: &Path, embedder: &dyn Embedder) -> Result<IngestReport> {
+    let mut store = Store::open(db)?;
+    ingest(cfg, &mut store, embedder, false)
 }
 
 fn ingest_config(cfg: &Config, memories: &Path, uploads: &Path) -> Config {

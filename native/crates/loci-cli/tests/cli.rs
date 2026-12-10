@@ -1,4 +1,5 @@
 //! The `loci` binary, run the way a user runs it.
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -40,6 +41,48 @@ fn loci(dir: &Path, args: &[&str]) -> (bool, String) {
     ];
     all.extend(args);
     loci_from(dir, dir, None, &all)
+}
+
+/// A port nothing is listening on right now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+/// One request to the console, as the bytes of it; the status and all that
+/// came back.
+fn console(port: u16, request: &str) -> Option<(u16, String)> {
+    use std::io::Write as _;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).ok()?;
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut text).ok()?;
+    let status = text.split_whitespace().nth(1)?.parse().ok()?;
+    Some((status, text))
+}
+
+/// `loci gui` in `dir`, with `flags`, on a port of its own, waited for until
+/// it answers. The caller kills it.
+fn gui_up(dir: &Path, flags: &[&str]) -> (std::process::Child, u16) {
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_loci"))
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env_remove("LOCI_HOME")
+        .args(["--config", "config.toml", "gui", "--port", &port.to_string()])
+        .args(flags)
+        .spawn()
+        .unwrap();
+    let health = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    for _ in 0..400 {
+        if console(port, health).is_some() {
+            return (child, port);
+        }
+        assert!(child.try_wait().unwrap().is_none(), "loci gui exited before it answered");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    panic!("loci gui did not answer on port {port}");
 }
 
 #[test]
@@ -452,6 +495,91 @@ fn the_memories_and_wiki_directories_are_part_of_the_index() {
     assert!(ok, "{text}");
     let (ok, text) = loci(&dir, &["--offline", "search", "SHT45"]);
     assert!(ok && text.contains("(no results)"), "{text}");
+}
+
+#[test]
+fn the_console_opens_the_instances_own_index() {
+    // With sources configured, `loci gui` built a second index of its own
+    // under ./loci-demo-notes — embedding the whole corpus again — and a
+    // note made in the console was invisible to `loci search` and to
+    // `loci-mcp`. The console is a front-end to the instance's index.
+    let dir = scratch("gui-instance");
+    std::fs::create_dir(dir.join("notes")).unwrap();
+    std::fs::write(dir.join("notes").join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n", dir.join("notes").to_string_lossy())).unwrap();
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+
+    let (mut console_process, port) = gui_up(&dir, &["--offline"]);
+    let body = r#"{"title":"attic","text":"the attic sensor is a BME280"}"#;
+    let answer = console(port, &format!(
+        "POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body));
+    let _ = console_process.kill();
+    let (status, text) = answer.expect("the console answered");
+    assert_eq!(status, 200, "{text}");
+
+    // the note is where the instance keeps them, and in the instance's index
+    let notes: Vec<String> = std::fs::read_dir(dir.join("memories")).unwrap().flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert!(notes.iter().any(|n| n.ends_with("-attic.md")), "{notes:?}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "BME280"]);
+    assert!(ok && text.contains("-attic.md"), "{text}");
+    // and the next ingest keeps it
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    let (ok, text) = loci(&dir, &["--offline", "search", "BME280"]);
+    assert!(ok && text.contains("-attic.md"), "{text}");
+    // no second index was built beside it
+    assert!(!dir.join("loci-demo-notes").exists());
+}
+
+#[test]
+fn a_console_opened_with_another_model_leaves_the_instances_index_alone() {
+    // The console's own index follows whatever embedder it opens with, and
+    // is rebuilt when that changes. An instance's index is not its to
+    // rebuild: `loci gui --offline` over a real one — or a key missing from
+    // the shell — would have replaced every vector in it.
+    let dir = scratch("gui-model");
+    std::fs::create_dir(dir.join("notes")).unwrap();
+    std::fs::write(dir.join("notes").join("a.md"), "humidity sensor notes").unwrap();
+    std::fs::write(dir.join("config.toml"), format!(
+        "[[sources]]\npath = {:?}\n[embed]\napi_key = \"sk-test\"\n",
+        dir.join("notes").to_string_lossy())).unwrap();
+    // indexed offline: one model's vectors are in the store
+    let (ok, text) = loci(&dir, &["--offline", "ingest"]);
+    assert!(ok, "{text}");
+    // …and a console that opens with another
+    let mut console = Command::new(env!("CARGO_BIN_EXE_loci"))
+        .current_dir(&dir)
+        .env("HOME", &dir)
+        .env_remove("LOCI_HOME")
+        .args(["--config", "config.toml", "gui", "--port", &free_port().to_string()])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut gone = None;
+    for _ in 0..400 {
+        if let Some(status) = console.try_wait().unwrap() {
+            gone = Some(status);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let Some(status) = gone else {
+        let _ = console.kill();
+        panic!("the console started on an index of another model");
+    };
+    let mut text = String::new();
+    console.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+    console.stderr.take().unwrap().read_to_string(&mut text).unwrap();
+    assert!(!status.success());
+    assert!(text.contains("another embedding model") && text.contains("--offline"), "{text}");
+    // the index is as it was
+    let (ok, text) = loci(&dir, &["--offline", "search", "humidity"]);
+    assert!(ok && text.contains("a.md"), "{text}");
 }
 
 #[test]
