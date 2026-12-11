@@ -46,6 +46,20 @@ def test_scan_sources_reads_md_and_txt(tmp_path):
     assert {d["content"] for d in docs} == {"hello", "world"}
 
 
+def test_scan_sources_reads_markdown_suffix(tmp_path):
+    """`.markdown` is Markdown's other name: GitHub's, pandoc's, several
+    editors' default. The scanner took `.md` and `.txt` only, so a note named
+    `x.markdown` was never indexed and nothing said so — while `governance`
+    already counted such files as notes, and the native build reads them."""
+    from loci.loaders import is_supported, supported_suffixes
+    (tmp_path / "a.markdown").write_text("hello", encoding="utf-8")
+    (tmp_path / "b.MARKDOWN").write_text("upper", encoding="utf-8")
+    docs = scan_sources([{"path": str(tmp_path)}])
+    assert {d["content"] for d in docs} == {"hello", "upper"}
+    assert is_supported(tmp_path / "a.markdown")
+    assert ".markdown" in supported_suffixes()
+
+
 def test_scan_sources_skips_missing_dir(tmp_path, capsys):
     docs = scan_sources([{"path": str(tmp_path / "nope")}])
     assert docs == []

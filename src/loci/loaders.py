@@ -1,4 +1,4 @@
-"""Document loading: recursively scan directories for .md/.txt (and .pdf when
+"""Document loading: recursively scan directories for .md/.markdown/.txt (and .pdf when
 the optional pypdf package is installed), peel off Obsidian-style YAML
 frontmatter (tags/aliases subset), collect [[wikilinks]], and expand chat-log
 exports (ChatGPT / Claude `conversations.json`) into per-conversation docs.
@@ -44,7 +44,10 @@ _ocr_engine = None  # lazy singleton (model load is ~1s)
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tiff"}
 
-SUFFIXES = {".md", ".txt"}
+# `.markdown` is Markdown's other name — GitHub's, pandoc's, several editors'
+# default. Left out, a note named that way was never indexed and nothing said
+# so, while `governance` counted it as a note and the native build reads it.
+SUFFIXES = {".md", ".markdown", ".txt"}
 HTML_SUFFIXES = {".html", ".htm"}
 ORG_SUFFIXES = {".org", ".org_archive"}
 _WIKILINK = re.compile(r"(?<!!)\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]")
