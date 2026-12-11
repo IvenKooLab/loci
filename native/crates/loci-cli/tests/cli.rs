@@ -1,5 +1,5 @@
 //! The `loci` binary, run the way a user runs it.
-use std::io::Read as _;
+use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,11 +43,6 @@ fn loci(dir: &Path, args: &[&str]) -> (bool, String) {
     loci_from(dir, dir, None, &all)
 }
 
-/// A port nothing is listening on right now.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
-}
-
 /// One request to the console, as the bytes of it; the status and all that
 /// came back.
 fn console(port: u16, request: &str) -> Option<(u16, String)> {
@@ -61,28 +56,45 @@ fn console(port: u16, request: &str) -> Option<(u16, String)> {
     Some((status, text))
 }
 
-/// `loci gui` in `dir`, with `flags`, on a port of its own, waited for until
-/// it answers. The caller kills it.
-fn gui_up(dir: &Path, flags: &[&str]) -> (std::process::Child, u16) {
-    let port = free_port();
+/// A console the test started, and what it prints — held, so the pipe stays
+/// open for it to print into. The caller kills it.
+struct Running {
+    child: std::process::Child,
+    // held, not read: dropped, it would close the console's stdout under it
+    #[allow(dead_code)]
+    printed: std::io::BufReader<std::process::ChildStdout>,
+    port: u16,
+}
+
+/// `loci gui` in `dir`, with `flags`, on a port the system picks for it —
+/// none is picked here and handed over, so none can be taken in between —
+/// waited for until it has printed where it listens.
+fn gui_up(dir: &Path, flags: &[&str]) -> Running {
     let mut child = Command::new(env!("CARGO_BIN_EXE_loci"))
         .current_dir(dir)
         .env("HOME", dir)
         .env_remove("LOCI_HOME")
-        .args(["--config", "config.toml", "gui", "--port", &port.to_string()])
+        .args(["--config", "config.toml", "gui", "--port", "0"])
         .args(flags)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let health = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-    for _ in 0..400 {
-        if console(port, health).is_some() {
-            return (child, port);
-        }
-        assert!(child.try_wait().unwrap().is_none(), "loci gui exited before it answered");
-        std::thread::sleep(std::time::Duration::from_millis(50));
+    let mut printed = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    if printed.read_line(&mut first).unwrap() == 0 {
+        // what it said, before saying it exited
+        let mut said = String::new();
+        child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+        let status = child.wait().unwrap();
+        panic!("loci gui exited before it answered ({status}): {said}");
     }
-    let _ = child.kill();
-    panic!("loci gui did not answer on port {port}");
+    let port = first
+        .rsplit_once("127.0.0.1:")
+        .and_then(|(_, rest)| rest.split('/').next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("no address in what loci gui printed: {first:?}"));
+    Running { child, printed, port }
 }
 
 #[test]
@@ -511,12 +523,13 @@ fn the_console_opens_the_instances_own_index() {
     let (ok, text) = loci(&dir, &["--offline", "ingest"]);
     assert!(ok, "{text}");
 
-    let (mut console_process, port) = gui_up(&dir, &["--offline"]);
+    let mut console_process = gui_up(&dir, &["--offline"]);
+    let port = console_process.port;
     let body = r#"{"title":"attic","text":"the attic sensor is a BME280"}"#;
     let answer = console(port, &format!(
         "POST /memory HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body));
-    let _ = console_process.kill();
+    let _ = console_process.child.kill();
     let (status, text) = answer.expect("the console answered");
     assert_eq!(status, 200, "{text}");
 
@@ -555,7 +568,7 @@ fn a_console_opened_with_another_model_leaves_the_instances_index_alone() {
         .current_dir(&dir)
         .env("HOME", &dir)
         .env_remove("LOCI_HOME")
-        .args(["--config", "config.toml", "gui", "--port", &free_port().to_string()])
+        .args(["--config", "config.toml", "gui", "--port", "0"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
