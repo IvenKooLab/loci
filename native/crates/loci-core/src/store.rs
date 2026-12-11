@@ -399,10 +399,14 @@ impl Store {
                 .query_map(params![source], |r| r.get::<_, String>(0))?
                 .filter_map(Result::ok)
                 .collect::<Vec<String>>();
+            // one comma-joined string, on every row of the file's: the shape
+            // of the Python build's `loci export`, whose readers split on
+            // the comma — an array would meet `.split(",")`
+            let joined = links.join(",");
             out.push(serde_json::json!({
                 "id": id, "source": source, "chunk": chunk, "section": section,
                 "text": text, "tags": tags, "mtime": mtime, "hash": hash,
-                "chash": chash, "vec": vec, "links": links,
+                "chash": chash, "vec": vec, "links": joined,
             }));
         }
         Ok(out)

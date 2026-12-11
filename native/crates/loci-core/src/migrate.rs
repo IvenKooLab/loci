@@ -133,13 +133,25 @@ pub fn import(
         entry.chashes.push(
             row.get("chash").and_then(|v| v.as_str()).unwrap_or("").to_string(),
         );
-        if let Some(arr) = row.get("links").and_then(|v| v.as_array()) {
-            for t in arr.iter().filter_map(|v| v.as_str()) {
-                if !t.is_empty() {
-                    entry.links.push(t.to_string());
-                }
-            }
-        }
+        // The Python build writes a file's outbound links on every row of its
+        // export, as one comma-joined string. Only an array was read, so a
+        // migrated index lost its graph — /graph stayed empty until a linked
+        // note changed. An array is taken too: it is what older exports from
+        // this build carry.
+        let links: Vec<String> = match row.get("links") {
+            Some(Value::Array(items)) => items.iter()
+                .filter_map(|t| t.as_str())
+                .map(str::to_string)
+                .collect(),
+            Some(Value::String(joined)) => joined
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect(),
+            _ => Vec::new(),
+        };
+        entry.links.extend(links);
         entry.vectors.push(vector);
         report.chunks += 1;
     }
@@ -364,6 +376,51 @@ mod tests {
         assert_eq!(store.meta("embed_model").unwrap().as_deref(),
                    Some("text-embedding-3-small"));
         assert_eq!(store.meta("embed_dim").unwrap().as_deref(), Some("5"));
+    }
+
+    #[test]
+    fn links_survive_a_migration() {
+        // The Python build writes a file's outbound links on every row of its
+        // export, as one comma-joined string. The import read only an array,
+        // so a migrated index lost its graph — /graph was empty until a
+        // linked note changed. Both shapes are read now; the export here
+        // writes the Python build's, where an array would meet `.split(",")`.
+        let dir = temp();
+        let store = store_at(&dir);
+        let path = dir.join("links.jsonl");
+        let mut f = std::fs::File::create(&path).unwrap();
+        let rows = [
+            ("/notes/a.md", serde_json::json!("Glossary,SHT45 sensor")),   // as the Python build writes it
+            ("/notes/b.md", serde_json::json!(["Glossary"])),              // as an array
+        ];
+        for (i, (src, links)) in rows.iter().enumerate() {
+            writeln!(f, "{}", serde_json::json!({
+                "id": format!("{src}::{i}"), "source": src, "chunk": 0, "section": "",
+                "text": "t", "hash": "h", "chash": "c", "tags": "", "mtime": 1.5,
+                "vec": vec![1.0, 0.0], "links": links
+            })).unwrap();
+        }
+        writeln!(f, "{}", serde_json::json!(
+            {"__meta__": {"chunks": 2, "embed_model": "m", "embed_dim": 2}})).unwrap();
+        drop(f);
+        import(&store, &path, Some("m"), false).unwrap();
+        let graph = store.link_map().unwrap();
+        assert_eq!(graph, vec![
+            ("/notes/a.md".to_string(), vec!["Glossary".to_string(), "SHT45 sensor".to_string()]),
+            ("/notes/b.md".to_string(), vec!["Glossary".to_string()]),
+        ], "{graph:?}");
+
+        // the export here is in the Python build's shape, and reads back
+        let out = dir.join("again.jsonl");
+        export(&store, &out).unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+        let row = written.lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .find(|r| r["source"] == "/notes/a.md").unwrap();
+        assert_eq!(row["links"], serde_json::json!("Glossary,SHT45 sensor"), "{row}");
+        let second = Store::open(dir.join("second.db")).unwrap();
+        import(&second, &out, Some("m"), false).unwrap();
+        assert_eq!(second.link_map().unwrap(), graph);
     }
 
     #[test]
