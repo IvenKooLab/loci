@@ -200,25 +200,47 @@ pub fn tag_text(tag: &str) -> String {
         .chars().take(60).collect::<String>().trim().to_string()
 }
 
-/// `[[target]]` and `[[target|alias]]` -> target.
+/// A note's `[[targets]]`: `[[target]]`, `[[target|alias]]`,
+/// `[[target#heading]]`. The Python build's one regex,
+/// `(?<!!)\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]`, read as it matches:
+///
+/// - an Obsidian embed, `![[image.png]]`, is an asset, not a link — it was
+///   one here, so the graph had image nodes;
+/// - one name in two cases is one link;
+/// - a `]` ends the target; a `|` or `#` ends it and starts an alias or a
+///   heading;
+/// - and the text is the note's *body*: read from the whole file, a `[[name]]`
+///   in the frontmatter (`related: [[x]]`) made an edge of its own.
 pub fn extract_wikilinks(body: &str) -> Vec<String> {
-    let mut out = Vec::new();
     let bytes = body.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'[' && bytes[i + 1] == b'[' {
-            if let Some(end) = body[i + 2..].find("]]") {
-                let inner = &body[i + 2..i + 2 + end];
-                let target = inner.split('|').next().unwrap_or("").split('#').next().unwrap_or("");
-                let target = target.trim();
-                if !target.is_empty() {
-                    out.push(target.to_string());
-                }
-                i += 2 + end + 2;
-                continue;
-            }
+    let mut out: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some(at) = body[from..].find("[[") {
+        let start = from + at;
+        // a match that fails is tried again from the next byte, as the
+        // regex engine does
+        from = start + 1;
+        if start > 0 && bytes[start - 1] == b'!' {
+            continue;
         }
-        i += 1;
+        let rest = &body[start + 2..];
+        let target_end = rest.find([']', '|', '#']).unwrap_or(rest.len());
+        if target_end == 0 {
+            continue;
+        }
+        let mut tail = &rest[target_end..];
+        if let Some(after) = tail.strip_prefix(['#', '|']) {
+            tail = &after[after.find(']').unwrap_or(after.len())..];
+        }
+        if !tail.starts_with("]]") {
+            continue;
+        }
+        // past the closing brackets: the next match cannot overlap this one
+        from = (body.len() - tail.len()) + 2;
+        let target = rest[..target_end].trim();
+        if !target.is_empty() && !out.iter().any(|t| t.to_lowercase() == target.to_lowercase()) {
+            out.push(target.to_string());
+        }
     }
     out
 }
@@ -265,9 +287,9 @@ pub fn load_one(path: &Path) -> Result<Option<Document>> {
         .unwrap_or(0.0);
     Ok(Some(Document {
         path: path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
-        body,
         tags: tags_of(&fm),
-        links: extract_wikilinks(&raw),
+        links: extract_wikilinks(&body),
+        body,
         hash: file_hash(&raw),
         mtime,
     }))
@@ -606,6 +628,41 @@ mod tests {
     fn wikilinks_are_extracted() {
         let links = extract_wikilinks("see [[battery-budget]] and [[decisions|ADR]] x[[a#sec]]");
         assert_eq!(links, ["battery-budget", "decisions", "a"]);
+    }
+
+    #[test]
+    fn wikilinks_are_the_python_build_s() {
+        // Its one regex, `(?<!!)\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]`, read
+        // case for case. An Obsidian embed — `![[photo.png]]` — is an asset,
+        // not a link, and was one here: the graph had image nodes. One name
+        // in two cases is one link, and was two. A bracket inside the
+        // target ends it rather than being part of it.
+        let all = |body: &str| extract_wikilinks(body);
+        assert_eq!(all("see [[battery]] and ![[photo.png]] and [[a|alias]]"), ["battery", "a"]);
+        assert_eq!(all("[[ADR]] then [[adr]] then [[Adr]]"), ["ADR"]);
+        assert_eq!(all("[[Ä]] then [[ä]]"), ["Ä"]);
+        assert_eq!(all("[[#heading only]] [[|alias]] [[]] [[ ]]"), Vec::<String>::new());
+        assert_eq!(all("[[a]b]] [[c]]"), ["c"]);
+        assert_eq!(all("[[a[[b]] [[c]]"), ["a[[b", "c"]);
+        assert_eq!(all("[[ folder/note#Heading ]] [[x|y|z]]"), ["folder/note", "x"]);
+        assert_eq!(all("![[a]] [[b]] ![[]] [[c]]"), ["b", "c"]);
+        assert_eq!(all("text[[one]]more[[two]]text"), ["one", "two"]);
+        assert_eq!(all("[[a\\]]b]] [[c]]"), ["a\\", "c"]);
+        assert_eq!(all("[[a]]][[b]]"), ["a", "b"]);
+    }
+
+    #[test]
+    fn links_are_read_from_the_body_not_the_frontmatter() {
+        // They were read from the whole file: a `[[name]]` in the metadata —
+        // `related: [[x]]` — made an edge in the graph, where the Python
+        // build reads a note's links from its body.
+        let dir = std::env::temp_dir().join(format!("loci-links-body-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("a.md");
+        std::fs::write(&md, "---\nrelated: [[from metadata]]\n---\n\nSee [[from the body]].\n").unwrap();
+        assert_eq!(load_one(&md).unwrap().unwrap().links, ["from the body"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
