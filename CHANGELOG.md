@@ -242,6 +242,31 @@
 - **A harness digest the Python build wrote read as missing**: the table
   looked beside the store rather than in `[memories] path`, and by a slug
   that kept ASCII only — a harness named 智谱清言 was looked for as `.md`
+- **A migrated index lost its wikilink graph**: the Python build's `loci
+  export` writes a file's links as one comma-joined string, and `loci import`
+  read only an array, so every link was dropped on the way in. Both shapes
+  are read, and the native export writes the same one
+- **What a note reads as** — found by indexing the same randomized corpora
+  with both builds and comparing, field by field, what each made of them:
+  - tags written as a block list (`tags:` then `  - adr`), the way Obsidian,
+    Hugo and Jekyll write them, were never read, so such a note had none and
+    a search filtered by tag did not find it;
+  - an Obsidian embed (`![[photo.png]]`) counted as a link, a `[[name]]` in
+    the frontmatter made an edge of its own, and one name in two cases was
+    two links — the Python build's one regex, read as it matches, from the
+    body;
+  - an `.org` note was indexed as raw text — one chunk, no sections, its
+    `#+TITLE` and `#+FILETAGS` indexed as text — and `.org_archive` was not
+    read at all. `loaders._read_org` is ported line for line.
+  The chunker, the frontmatter fences and the hashes agree on 215 notes;
+  what still differs is a line break outside the usual three (`\x0c`,
+  `\u2028`), which Python's `splitlines()` counts and this build does not.
+
+### Fixed (Python build, 2026-12-11)
+- **A note named `.markdown` was never indexed**: the scanner took `.md` and
+  `.txt` only, so such a note was left out with nothing said — while
+  `governance` already counted it as a note and an upload of it was refused
+  as an unsupported type
 
 ### Fixed (the desktop shell)
 - **A packaged app opened a window on a port nobody served** — the corpus is
