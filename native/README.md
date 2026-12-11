@@ -157,7 +157,10 @@ run when the export's embedding model differs from your `[embed]` config —
 same dimension does not mean same vector space — and `--force` overrides that
 if you know the vectors are compatible.
 
-`loci export` exists here too, so the migration works in either direction.
+`loci export` writes the same JSONL, so a native index can be backed up and
+restored, or moved to another machine, without embedding anything again. The
+Python build has no `import` yet: going back to it means letting it index the
+notes again.
 
 ## Building
 
