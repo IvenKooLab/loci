@@ -89,27 +89,55 @@ pub fn strip_yaml_comment(value: &str) -> String {
     value.to_string()
 }
 
-/// `tags: [a, b]` or `tags: a, b` -> "a,b".
+/// The frontmatter's `tags`, comma-joined. Inline — `tags: [a, b]`, `tags: a,
+/// b` — or as a block list, the way Obsidian, Hugo and Jekyll write them:
+///
+/// ```text
+/// tags:
+///   - adr
+///   - sensor
+/// ```
+///
+/// Only the inline forms were read, so a note tagged the other way had none
+/// in this build, and a search filtered by tag did not find it. Line for
+/// line the Python build's reading now: blank lines and comments do not end
+/// a list, another key does, and a key written twice is read twice.
 pub fn tags_of(frontmatter: &str) -> String {
+    let mut tags: Vec<String> = Vec::new();
+    // a `tags:` line with nothing after its colon: the `- ` lines that
+    // follow are its items
+    let mut in_tag_list = false;
     for line in frontmatter.lines() {
+        let stripped = line.trim();
+        if stripped.is_empty() || stripped.starts_with('#') {
+            continue;
+        }
+        if let Some(item) = stripped.strip_prefix("- ") {
+            if in_tag_list {
+                tags.push(unquote(&strip_yaml_comment(item.trim())).to_string());
+            }
+            continue;
+        }
+        // a line with no colon ends nothing
         let Some((key, value)) = line.split_once(':') else { continue };
+        in_tag_list = false;
         if key.trim() != "tags" {
             continue;
         }
         let stripped = strip_yaml_comment(value.trim());
         let value = stripped.as_str();
+        if value.is_empty() {
+            in_tag_list = true;
+            tags.clear();
+            continue;
+        }
         let inner = value
             .strip_prefix('[')
             .and_then(|v| v.strip_suffix(']'))
             .unwrap_or(value);
-        let tags: Vec<String> = inner
-            .split(',')
-            .map(|t| unquote(t.trim()).to_string())
-            .filter(|t| !t.is_empty())
-            .collect();
-        return tags.join(",");
+        tags = inner.split(',').map(|t| unquote(t.trim()).to_string()).collect();
     }
-    String::new()
+    tags.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(",")
 }
 
 /// Remove one matching pair of surrounding quotes — never just one side.
@@ -381,6 +409,37 @@ mod tests {
         assert_eq!(tags_of("tags: aurora, hardware"), "aurora,hardware");
         assert_eq!(tags_of(r#"tags: ["x", 'y']"#), "x,y");
         assert_eq!(tags_of("title: nope"), "");
+    }
+
+    #[test]
+    fn tags_accept_the_block_list_form() {
+        // ```
+        // tags:
+        //   - adr
+        //   - sensor
+        // ```
+        // is how Obsidian, Hugo and Jekyll write them. Only the inline forms
+        // were read, so a note tagged this way had none in this build — and
+        // a search filtered by tag did not find it. The Python build's
+        // reading, case for case.
+        assert_eq!(tags_of("title: ADR\ntags:\n  - adr\n  - sensor\n"), "adr,sensor");
+        // blank lines and whole-line comments do not end the list; another
+        // key does — a line with no colon at all does not
+        assert_eq!(tags_of("tags:\n  - a\n\n  # why\n  - b\nother: x\n  - c\n"), "a,b");
+        assert_eq!(tags_of("tags:\n  - a\njust text without a colon\n  - b\n"), "a,b");
+        // an item is a scalar: quoted, and cut at a trailing comment
+        assert_eq!(tags_of("tags:\n  - \"draft #2\"  # note\n  - x\n"), "draft #2,x");
+        assert_eq!(tags_of("tags:\n  - 'q'\n  - \"it's\"\n"), "q,it's");
+        // the dash needs its space; a tab-indent is as good as any
+        assert_eq!(tags_of("tags:\n- flat\n- more\n"), "flat,more");
+        assert_eq!(tags_of("tags:\n\t- tabbed\n"), "tabbed");
+        assert_eq!(tags_of("tags:\n  -a dash without a space\n  - b\n"), "b");
+        // nothing after the colon but a comment; and written twice, the last
+        // one wins, as a key written twice does
+        assert_eq!(tags_of("tags:   # nothing after the colon\n  - a\n"), "a");
+        assert_eq!(tags_of("tags: [inline]\ntags:\n  - later\n"), "later");
+        assert_eq!(tags_of("other:\n  - x\ntags:\n  - t\n"), "t");
+        assert_eq!(tags_of("tags:\n\nalias: z\n"), "");
     }
 
     #[test]
