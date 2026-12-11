@@ -260,11 +260,21 @@ fn read_text(path: &Path) -> Result<String> {
     Ok(strip_bom(&text).to_string())
 }
 
-pub fn is_supported(path: &Path) -> bool {
+/// `.org` and `.org_archive` are read through [`org::to_markdown`], as the
+/// Python build reads them.
+fn is_org(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()),
-        Some(ref e) if e == "md" || e == "markdown" || e == "txt" || e == "org" || e == "html" || e == "htm"
+        Some(ref e) if e == "org" || e == "org_archive"
     )
+}
+
+pub fn is_supported(path: &Path) -> bool {
+    is_org(path)
+        || matches!(
+            path.extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase()),
+            Some(ref e) if e == "md" || e == "markdown" || e == "txt" || e == "html" || e == "htm"
+        )
 }
 
 pub fn load_one(path: &Path) -> Result<Option<Document>> {
@@ -275,7 +285,17 @@ pub fn load_one(path: &Path) -> Result<Option<Document>> {
         Ok(t) => t,
         Err(_) => return Ok(None), // not utf-8: skip rather than fail the scan
     };
-    let (fm, body) = parse_frontmatter(&raw);
+    // An org note is the markdown-ish text the Python build makes of it: its
+    // headings, so it is chunked by section; its FILETAGS, so it can be
+    // found by tag. Read raw, it was one chunk with neither.
+    let converted;
+    let text: &str = if is_org(path) {
+        converted = crate::org::to_markdown(&raw);
+        &converted
+    } else {
+        &raw
+    };
+    let (fm, body) = parse_frontmatter(text);
     if body.trim().is_empty() {
         return Ok(None);
     }
@@ -290,7 +310,7 @@ pub fn load_one(path: &Path) -> Result<Option<Document>> {
         tags: tags_of(&fm),
         links: extract_wikilinks(&body),
         body,
-        hash: file_hash(&raw),
+        hash: file_hash(text),
         mtime,
     }))
 }
@@ -662,6 +682,25 @@ mod tests {
         let md = dir.join("a.md");
         std::fs::write(&md, "---\nrelated: [[from metadata]]\n---\n\nSee [[from the body]].\n").unwrap();
         assert_eq!(load_one(&md).unwrap().unwrap().links, ["from the body"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_org_note_is_read_as_the_python_build_reads_it() {
+        // It was read raw: one chunk with no section, `#+TITLE` and
+        // `#+FILETAGS` indexed as text, an archived note not at all — where
+        // the Python build turns the markup into headings and tags first.
+        let dir = std::env::temp_dir().join(format!("loci-org-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let org = dir.join("a.org");
+        std::fs::write(&org, "#+TITLE: T\n#+FILETAGS: :adr:\n#+AUTHOR: me\n* H\nbody [[inner]]\n** H2\nmore\n").unwrap();
+        let doc = load_one(&org).unwrap().unwrap();
+        assert_eq!(doc.tags, "adr");
+        assert_eq!(doc.body, "\n# T\n\n## H\nbody inner\n### H2\nmore");
+        let archived = dir.join("b.org_archive");
+        std::fs::write(&archived, "* H\narchived words\n").unwrap();
+        assert_eq!(load_one(&archived).unwrap().unwrap().body, "# H\narchived words");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

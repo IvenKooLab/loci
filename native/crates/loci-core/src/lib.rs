@@ -9,6 +9,7 @@ pub mod loader;
 pub mod mcp;
 pub mod migrate;
 pub mod names;
+pub mod org;
 pub mod retriever;
 pub mod store;
 pub mod time;
