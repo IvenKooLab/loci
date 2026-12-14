@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.10.3 — 2026-12-14
+
+A fixes-only release: every commit since v0.10.2 is a fix, each with its own
+regression test. The native build was read end to end and then checked against
+the Python build rule for rule — the same randomized corpora indexed by both,
+compared field by field; the Python build got a read-through of every module;
+and the basic case of two AI tools on one computer, two `loci-mcp` processes
+sharing one instance, was run with real processes, which found three bugs a
+fresh install meets on its first day.
 
 ### Fixed
 - **Console: memory titles were rendered as HTML** — the Memories list spliced
@@ -25,6 +33,26 @@
 - **Editing a memory in the console failed on Windows** (`rename` over an
   existing file) and duplicated the frontmatter into the body
 - **A single-file `[[sources]]` path broke `loci ingest` and the scanner**
+
+### Fixed (two tools on one computer, 2026-12-14)
+- **A server started on an empty index could not search after another process
+  wrote to it** — on a fresh instance one tool's `loci-mcp` opens the index
+  while it is still empty; once another tool has remembered the first note,
+  every `brain_search` in that process failed with `Error creating hnsw
+  segment reader: Nothing found on disk` until the server was restarted. Two
+  tools on one computer are exactly that — two processes, one `LOCI_HOME`. The
+  client that went stale is closed and the pipeline reopened on that error
+- **`ingest` through a server that predated the memories directory pruned
+  every memory** — the directory is created by the first `remember`, after a
+  tool's server has loaded its config; an `ingest` through that server scanned
+  without it and took every note in it for gone, so the tool had forgotten all
+  it remembered until a restart. The directory joins the sources before every
+  scan now
+- **Two processes opening a fresh index at once raced Chroma's
+  initialisation** — three of thirty tries came away with `database is
+  locked` or `table collections already exists`, and a server whose first
+  build fails keeps answering "not configured" until restart. Opening a
+  directory holds a lock beside it now; the same thirty rounds, none
 
 ### Fixed (a full read-through of every module)
 - **MCP**: one valid-JSON-but-not-object line killed the server process for
