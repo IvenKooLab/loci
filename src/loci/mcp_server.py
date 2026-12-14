@@ -348,7 +348,23 @@ class Brain:
         # deleted and recreated (`ingest --force` after an embedding-model
         # change, run from another process): every call on the old handle
         # raises this until the pipeline is rebuilt
-        return type(e).__name__ == "NotFoundError" and "chroma" in type(e).__module__
+        if type(e).__name__ == "NotFoundError" and "chroma" in type(e).__module__:
+            return True
+        # …and its answer in a process that opened the index while it was
+        # empty, once another has written to it since: the first note
+        # remembered through any other tool's server left this one's every
+        # search failing until the process was restarted. Two tools on one
+        # computer are exactly that — two `loci-mcp` processes, one LOCI_HOME.
+        return Brain._stale_client(e)
+
+    @staticmethod
+    def _stale_client(e: BaseException) -> bool:
+        # Here it is the chroma client that is stale, not only the collection
+        # handle: rebuilding the pipeline is not enough while the process keeps
+        # the client (one per index, process-wide — store._CLIENTS)
+        said = str(e).lower()
+        return (type(e).__name__ == "InternalError"
+                and "hnsw segment reader" in said and "nothing found on disk" in said)
 
     def store(self):
         """The live Store behind the pipeline (None when unconfigured).
@@ -363,17 +379,22 @@ class Brain:
         except Exception as e:
             if not self._stale_collection(e):
                 raise
-            self._reset()
+            self._reset(e)
             self._guard()
         return self._store
 
-    def _reset(self):
+    def _reset(self, stale: BaseException | None = None):
         # drop the built pipeline (not the process): a long-lived serve-http
         # would otherwise pin clients created during a momentary network outage
-        self._cfg = None
+        cfg, self._cfg = self._cfg, None
         self._retriever = None
         self._store = None
         self._config_error = None
+        if cfg is not None and stale is not None and self._stale_client(stale):
+            # the client is not the pipeline's to drop — closing it is what
+            # lets the rebuilt pipeline see what another process wrote
+            from loci.store import release_client
+            release_client(cfg.store["path"])
 
     def _retryable(self, fn):
         """Run fn(); on a transient API failure rebuild the pipeline once and
@@ -386,7 +407,10 @@ class Brain:
             try:
                 return fn()
             except Exception as e:
-                if self._stale_collection(e):
+                if self._stale_client(e):
+                    print("loci: another process wrote to the index — reopening it "
+                          "and retrying once", file=sys.stderr)
+                elif self._stale_collection(e):
                     print(f"loci: index was rebuilt elsewhere ({type(e).__name__}) — "
                           "rebuilding pipeline and retrying once", file=sys.stderr)
                 elif not self._transient(e):
@@ -394,7 +418,7 @@ class Brain:
                 else:
                     print(f"loci: transient API failure ({type(e).__name__}: {e}) — "
                           "rebuilding pipeline and retrying once", file=sys.stderr)
-                self._reset()
+                self._reset(e)
                 if err := self._guard():
                     return err
                 return fn()

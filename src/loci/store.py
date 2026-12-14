@@ -44,6 +44,22 @@ def _client_for(path: str) -> chromadb.PersistentClient:
     return client
 
 
+def release_client(path: str) -> None:
+    """Forget the cached client for `path` and close it, so that the next Store
+    on that index opens a fresh one.
+
+    A client that was opened while the index was empty does not survive
+    another process writing the first vectors to it: every query from then on
+    fails with "Error creating hnsw segment reader: Nothing found on disk",
+    and a pipeline rebuilt on that index was handed the same client back.
+    """
+    key = str(Path(path).expanduser().resolve())
+    with _CLIENTS_LOCK:
+        client = _CLIENTS.pop(key, None)
+    if client is not None:
+        client.close()
+
+
 class Store:
     def __init__(self, path: str):
         self.path = path

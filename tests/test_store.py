@@ -1,7 +1,7 @@
 import threading
 import time
 
-from loci.store import Store
+from loci.store import Store, release_client
 
 
 def make_chunks(n):
@@ -109,3 +109,19 @@ def test_the_later_of_two_writes_to_one_file_is_the_one_indexed(tmp_path):
     stored = store.collection.get(where={"source": "/f.md"}, include=["documents"])
     assert stored["documents"] == ["the later draft"]
     assert store.indexed_hash("/f.md") == "the later draft"
+
+
+def test_a_released_client_is_not_the_one_the_next_store_gets(tmp_path):
+    # One client per index, process-wide — a pipeline rebuilt after its client
+    # went stale was handed that same client back. Releasing it is what makes
+    # the next Store on the index open another.
+    path = str(tmp_path / "db")
+    first = Store(path)
+    assert Store(path).client is first.client
+    release_client(path)
+    second = Store(path)
+    assert second.client is not first.client
+    assert second.count() == 0
+    release_client(path)                # nothing cached: harmless
+    release_client(str(tmp_path / "never-opened"))
+
