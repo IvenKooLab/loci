@@ -16,7 +16,8 @@ import sys
 import threading
 
 import loci.cli as cli_module
-from conftest import FakeEmbedder, patch_brain_config
+import loci.mcp_server as mcp
+from conftest import FakeEmbedder, make_cfg, patch_brain_config
 from loci.mcp_server import Brain, handle_message
 from loci.store import Store
 
@@ -59,6 +60,29 @@ def test_a_note_edited_on_disk_is_searched_as_it_is_now(monkeypatch, tmp_path):
     note.write_text(note.read_text(encoding="utf-8").replace("BME280", "SHT45"), encoding="utf-8")
     ask(b, "brain_ingest")
     assert "SHT45" in ask(b, "brain_search", query="attic sensor SHT45")
+
+
+def test_ingest_through_a_server_that_predates_the_memories_dir_keeps_them(monkeypatch, tmp_path):
+    # The memories directory is created by the first `remember`, usually after
+    # a tool's server has loaded its config. An `ingest` through that server
+    # scanned without the directory and pruned every memory as gone: the tool
+    # had forgotten all it remembered, until it was restarted.
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    cfg = make_cfg(tmp_path, [{"path": str(notes)}])
+    cfg.llm["api_key"] = cfg.embed["api_key"] = "test-key"
+    cfg.memories["path"] = str(tmp_path / "memories")
+    monkeypatch.setattr(mcp.config, "load", lambda path="config.toml": cfg)
+    monkeypatch.setattr(cli_module, "build",
+                        lambda cfg: (FakeEmbedder(), Store(cfg.store["path"])))
+    server = Brain()
+    assert [s["path"] for s in cfg.sources] == [str(notes)]     # as loaded: no memories dir yet
+    ask(server, "brain_remember", text="The attic sensor is a BME280 on address 0x76",
+        title="Attic sensor")
+    assert "BME280" in ask(server, "brain_search", query="attic sensor BME280")
+    assert "pruned" not in ask(server, "brain_ingest")
+    assert "BME280" in ask(server, "brain_search", query="attic sensor BME280"), \
+        "ingest took the memories for gone"
 
 
 class _Embeddings(http.server.BaseHTTPRequestHandler):

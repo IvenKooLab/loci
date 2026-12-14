@@ -116,6 +116,25 @@ def bare() -> Config:
     return cfg
 
 
+def add_curated_dirs(cfg) -> None:
+    """The generated/curated directories (memories, wiki) are always part of
+    the index (cross-session, cross-IDE memory + consolidated wiki pages):
+    appended to the sources unless the user already listed that path.
+
+    Called again before every scan, not only when the config is loaded: both
+    directories are created by the first `remember` / `wiki`, which usually
+    happens after a tool's server has loaded its config. An `ingest` through
+    that server scanned without them and pruned every memory as gone."""
+    try:
+        existing = {str(Path(s0["path"]).expanduser().resolve()) for s0 in cfg.sources}
+        for section in ("memories", "wiki"):
+            d = Path(str(getattr(cfg, section)["path"])).expanduser().resolve()
+            if str(d) not in existing and d.exists():
+                cfg.sources.append({"path": str(d)})
+    except OSError:
+        pass
+
+
 def load(path: str = "config.toml") -> Config:
     cfg = Config()
     for section, values in DEFAULTS.items():
@@ -157,17 +176,7 @@ def load(path: str = "config.toml") -> Config:
     if base is not None:
         _anchor_at(cfg, base)
 
-    # generated/curated directories (memories, wiki) are always part of the
-    # index (cross-session, cross-IDE memory + consolidated wiki pages) —
-    # appended unless the user already listed that path
-    try:
-        existing = {str(Path(s0["path"]).expanduser().resolve()) for s0 in cfg.sources}
-        for section in ("memories", "wiki"):
-            d = Path(str(getattr(cfg, section)["path"])).expanduser().resolve()
-            if str(d) not in existing and d.exists():
-                cfg.sources.append({"path": str(d)})
-    except OSError:
-        pass
+    add_curated_dirs(cfg)
 
     # env vars override keys so plaintext secrets never have to sit in the file
     if v := os.environ.get("BRAIN_LLM_API_KEY"):

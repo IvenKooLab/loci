@@ -45,6 +45,10 @@ def make_cfg(tmp_path, sources):
         getattr(cfg, section).update(values)
     cfg.sources = sources
     cfg.store["path"] = str(tmp_path / "chroma")
+    # config.load() anchors the generated directories at LOCI_HOME: left at
+    # their relative defaults they would be looked up in the working directory
+    for section in ("memories", "wiki"):
+        getattr(cfg, section)["path"] = str(tmp_path / section)
     return cfg
 
 

@@ -50,3 +50,18 @@ def test_validate_passes_when_complete():
     cfg.embed["api_key"] = "k"
     cfg.sources = [{"path": "x"}]
     cfg.validate()  # no SystemExit
+
+
+def test_curated_dirs_join_when_they_exist_not_only_at_load(tmp_path):
+    p = tmp_path / "config.toml"
+    (tmp_path / "notes").mkdir()
+    p.write_text("[[sources]]\n"
+                 f"path = '{tmp_path / 'notes'}'\n"
+                 f"[memories]\npath = '{tmp_path / 'memories'}'\n"
+                 f"[wiki]\npath = '{tmp_path / 'notes'}'\n", encoding="utf-8")
+    cfg = config.load(str(p))
+    assert [s["path"] for s in cfg.sources] == [str(tmp_path / "notes")]   # wiki = a listed path; memories: not there yet
+    (tmp_path / "memories").mkdir()
+    config.add_curated_dirs(cfg)
+    config.add_curated_dirs(cfg)
+    assert [s["path"] for s in cfg.sources] == [str(tmp_path / "notes"), str(tmp_path / "memories")]

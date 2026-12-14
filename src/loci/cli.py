@@ -45,6 +45,9 @@ def make_retriever(cfg, embedder, store):
 
 
 def cmd_ingest(cfg, force: bool = False) -> None:
+    # a curated directory created since this config was loaded is in the
+    # scan, or the prune below takes its notes for gone (config.add_curated_dirs)
+    config.add_curated_dirs(cfg)
     # An unplugged vault is not an empty vault. Pruning after a failed scan
     # would silently erase its searchable chunks from the local index.
     missing = loaders.missing_sources(cfg.sources)
