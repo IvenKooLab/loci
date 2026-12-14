@@ -1,6 +1,7 @@
 import threading
 import time
 
+from loci import store as store_module
 from loci.store import Store, release_client
 
 
@@ -125,3 +126,20 @@ def test_a_released_client_is_not_the_one_the_next_store_gets(tmp_path):
     release_client(path)                # nothing cached: harmless
     release_client(str(tmp_path / "never-opened"))
 
+
+def test_one_process_at_a_time_opens_an_index(tmp_path):
+    # Chroma's initialisation of a directory races itself across processes:
+    # two tools' servers opening a fresh instance together, one in ten tries
+    # came away with "database is locked". The open waits for the one before it.
+    path = str(tmp_path / "db")
+    key = str(store_module.Path(path).resolve())
+    opened = threading.Event()
+    with store_module._one_opener_at_a_time(key + ".lock"):
+        opener = threading.Thread(target=lambda: (store_module._client_for(path), opened.set()))
+        opener.start()
+        assert not opened.wait(0.5), "opened while another opener held the lock"
+    opener.join(timeout=60)
+    assert opened.is_set() and not opener.is_alive()
+    assert Store(path).count() == 0
+    with store_module._one_opener_at_a_time("no-such-dir/none.lock"):   # best effort
+        pass

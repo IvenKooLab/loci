@@ -2,6 +2,7 @@
 (by file content hash) with real pruning of files that disappear."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
@@ -32,6 +33,41 @@ _CLIENTS_LOCK = threading.Lock()
 _WRITE_LOCK = threading.Lock()
 
 
+@contextlib.contextmanager
+def _one_opener_at_a_time(lock_path: str):
+    """Hold, while the block runs, the lock that lets one process at a time
+    open an index directory. Chroma's initialisation of a directory races
+    itself across processes — "database is locked", "table collections already
+    exists" — when two tools' servers open a fresh instance together. Advisory
+    and best effort: where the lock file cannot be made or locked, the open
+    goes ahead as it is."""
+    fd = None
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError:
+        if fd is not None:
+            os.close(fd)
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
 def _client_for(path: str) -> chromadb.PersistentClient:
     key = str(Path(path).expanduser().resolve())
     client = _CLIENTS.get(key)
@@ -39,7 +75,8 @@ def _client_for(path: str) -> chromadb.PersistentClient:
         with _CLIENTS_LOCK:
             client = _CLIENTS.get(key)
             if client is None:
-                client = chromadb.PersistentClient(path=key)
+                with _one_opener_at_a_time(key + ".lock"):
+                    client = chromadb.PersistentClient(path=key)
                 _CLIENTS[key] = client
     return client
 
