@@ -2,8 +2,9 @@
 
 ## v0.10.3 — 2026-12-14
 
-A fixes-only release: every commit since v0.10.2 is a fix, each with its own
-regression test. The native build was read end to end and then checked against
+A fixes-only release: nothing has been added since v0.10.2, and each fix has
+its own regression test. The native build was read end to end and then checked
+against
 the Python build rule for rule — the same randomized corpora indexed by both,
 compared field by field; the Python build got a read-through of every module;
 and the basic case of two AI tools on one computer, two `loci-mcp` processes
