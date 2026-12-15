@@ -119,3 +119,18 @@ auto_summarize = false  # refresh harness digest notes each cycle (LLM cost
 
 [store]
 path = "./chroma_db"   # where the vector store lives on disk
+
+[capture]
+# What happens to a memory a model PROPOSES from a conversation. A proposal
+# is only ever a suggestion: it is written when its evidence is a verbatim
+# span of something the user said, it is a durable fact rather than a guess or
+# a question, and nothing about it is uncertain. Everything else is held.
+#
+#   "off"     nothing is proposed
+#   "review"  held until `loci review accept`      <- recommended
+#   "auto"    written and indexed when it passes every check
+#
+# Absent: `loci chat` keeps following chat.auto_extract as before, and the
+# newer entry points (`loci capture`, the brain_capture MCP tool) stay off
+# until you set a mode here.
+mode = "review"

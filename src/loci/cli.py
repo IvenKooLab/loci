@@ -199,6 +199,94 @@ def cmd_governance(cfg, as_json: bool, stale_days: int | None) -> None:
     print(governance.report(findings))
 
 
+def cmd_capture(cfg, args) -> int:
+    """Propose memories from an exported conversation. Nothing is sent to the
+    model until the person running this has seen what would be sent."""
+    from loci import capture as capture_mod
+    mode = capture_mod.resolve_mode(cfg, args.source)
+    messages = []
+    for n, line in enumerate(Path(args.file).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not isinstance(row, dict) or not isinstance(row.get("text"), str):
+            raise SystemExit(f"{args.file}:{n}: each line needs a text field")
+        messages.append({"id": str(row.get("id") or f"{args.file}-{n}"),
+                         "role": "user" if row.get("role", "user") == "user" else "assistant",
+                         "at": str(row.get("at", "")), "text": row["text"]})
+    users = sum(m["role"] == "user" for m in messages)
+    withheld = sum(capture_mod.is_sensitive(m["text"]) for m in messages if m["role"] == "user")
+    preview = {"mode": mode, "source": args.source, "messages": len(messages),
+               "from_user": users, "withheld_locally": withheld,
+               "model": cfg.llm.get("model"), "endpoint": cfg.llm.get("base_url"),
+               "dry_run": args.dry_run}
+    if args.json:
+        print(json.dumps(preview, ensure_ascii=False, indent=2))
+    else:
+        print(f"{len(messages)} message(s), {users} from the user; "
+              f"{withheld} withheld locally (credential)")
+        print(f"mode: {mode}; model: {cfg.llm.get('model')} at {cfg.llm.get('base_url')}")
+    if mode == "off":
+        if not args.json:
+            print("capture is off for this entry point: set [capture] mode to enable it")
+        return 0
+    if args.dry_run:
+        if not args.json:
+            print("dry run: nothing was sent to the model")
+        return 0
+    if not args.yes:
+        if not args.json:
+            print("re-run with --yes to send the user's messages to that model")
+        return 3
+    report = capture_mod.CaptureService(cfg).submit(
+        messages, scope=args.scope, source=args.source)
+    if args.json:
+        print(json.dumps(report.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(report.summary())
+    return 0 if report.status in ("ok", "no_candidates") else 1
+
+
+def cmd_review(cfg, args) -> int:
+    """List, accept or reject held memory candidates."""
+    from loci import capture as capture_mod
+    service = capture_mod.CaptureService(cfg)
+    if args.review_cmd == "list":
+        rows = service.store.list(args.status or "pending")
+        if args.json:
+            print(json.dumps([c.as_dict() for c in rows], ensure_ascii=False, indent=2))
+            return 0
+        if not rows:
+            print(f"no {args.status or 'pending'} candidates")
+            return 0
+        for c in rows:
+            print(f"{c.id}  [{c.status}]  {c.subject} {c.predicate} {c.value}")
+            print(f"            \"{c.evidence}\"")
+            if c.reason:
+                print(f"            held: {c.reason}")
+        return 0
+    wanted = args.ids or ([] if args.all else None)
+    if wanted is None:
+        raise SystemExit("name candidate ids, or pass --all")
+    rows = [c for c in service.store.list("all")
+            if c.status in ("pending", "pending_index")
+            and (args.all or c.id in wanted)]
+    done = 0
+    for c in rows:
+        if args.review_cmd == "accept":
+            service.accept(c.id)
+            state = service.store.get(c.id).status
+            print(f"{c.id}  {state}" + ("  → " + (service.store.get(c.id).reason or "")
+                                        if state == "pending_index" else ""))
+        else:
+            service.reject(c.id)
+            print(f"{c.id}  rejected")
+        done += 1
+    if not done and not args.all:
+        raise SystemExit("no pending candidate has that id")
+    return 0
+
+
 def cmd_quality(cfg, pin: bool, window: int) -> None:
     """Retrieval health over the query log, against a pinned baseline."""
     from loci import quality
@@ -258,27 +346,39 @@ def cmd_chat(cfg) -> None:
             print("(context cleared)")
             continue
         hits = retriever.search(q)
+        reply = None
         if not hits:
             print("brain> (nothing relevant in the knowledge base)")
-            continue
-        reply = answer(cfg.llm, q, hits, history=history)
-        history.extend([{"role": "user", "content": q},
-                        {"role": "assistant", "content": reply}])
-        del history[:-8]  # keep the last four turns
-        print(f"brain> {reply}\n")
-        if cfg.chat.get("auto_extract", True) and cfg.llm.get("api_key"):
-            try:
-                from loci.memories import extract_memories, write_memory, index_memory_file
-                mem_dir = (cfg.memories or {}).get("path", "./memories")
-                transcript = f"User: {q}\nAssistant: {reply}"
-                for item in extract_memories(cfg.llm, transcript):
-                    mp = write_memory(mem_dir, item["text"], title=item.get("title"), tags=["auto"])
-                    index_memory_file(cfg, mp)
-                    print(f"  \u2713 remembered: {item.get('title', '')}")
-            except SystemExit as e:        # embedding model changed — say so, keep chatting
-                print(f"  (not indexed: {e})")
-            except Exception:
-                pass
+        else:
+            reply = answer(cfg.llm, q, hits, history=history)
+            history.extend([{"role": "user", "content": q},
+                            {"role": "assistant", "content": reply}])
+            del history[:-8]  # keep the last four turns
+            print(f"brain> {reply}\n")
+        # What the person said is worth capturing whether or not the knowledge
+        # base could answer: it used to be skipped on a miss, which is exactly
+        # when a new fact is most likely to be the thing missing.
+        _capture_from_chat(cfg, q, reply)
+
+
+def _capture_from_chat(cfg, question: str, reply: str | None) -> None:
+    from loci import capture as capture_mod
+    try:
+        mode = capture_mod.resolve_mode(cfg, "chat")
+        if mode == "off":
+            return
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        event = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+        messages = [{"id": f"chat-{event}", "role": "user", "at": stamp, "text": question}]
+        if reply:
+            messages.append({"id": f"chat-{event}-reply", "role": "assistant",
+                             "at": stamp, "text": reply})
+        report = capture_mod.CaptureService(cfg).submit(messages, source="chat")
+        text = report.summary()
+        if text != "nothing to remember":
+            print(f"  ({text})")
+    except Exception as exc:                     # noqa: BLE001 - never break the chat
+        print(f"  (not captured: {type(exc).__name__})")
 
 
 def cmd_watch(cfg) -> None:
@@ -862,6 +962,25 @@ def main() -> None:
     p_gov.add_argument("--json", action="store_true", help="machine-readable output")
     p_gov.add_argument("--stale-days", type=int, default=None,
                        help="override [governance] stale_days (default 180)")
+    p_cap = sub.add_parser(
+        "capture", help="propose memories from an exported conversation (nothing is "
+                        "sent to the model without --yes)")
+    p_cap.add_argument("--file", required=True, help="JSONL: one {id, role, at, text} per line")
+    p_cap.add_argument("--source", choices=["import", "mcp", "chat"], default="import")
+    p_cap.add_argument("--scope", default=None, help="the project these facts belong to")
+    p_cap.add_argument("--dry-run", action="store_true", help="show what would be sent")
+    p_cap.add_argument("--yes", action="store_true", help="send the user's messages to the model")
+    p_cap.add_argument("--json", action="store_true")
+    p_cap.set_defaults(func=cmd_capture)
+
+    p_rev = sub.add_parser("review", help="held memory candidates: list | accept | reject")
+    p_rev.add_argument("review_cmd", choices=["list", "accept", "reject"])
+    p_rev.add_argument("ids", nargs="*")
+    p_rev.add_argument("--all", action="store_true", help="every pending candidate")
+    p_rev.add_argument("--status", default="", help="for list: pending (default) | all")
+    p_rev.add_argument("--json", action="store_true")
+    p_rev.set_defaults(func=cmd_review)
+
     p_qual = sub.add_parser(
         "quality",
         help="retrieval health from the query log, compared to a pinned baseline")
@@ -944,6 +1063,10 @@ def main() -> None:
         cmd_graph(cfg, args.action, entity=args.entity, force=args.force)
     elif args.cmd == "governance":
         cmd_governance(cfg, args.json, args.stale_days)
+    elif args.cmd == "capture":
+        raise SystemExit(cmd_capture(cfg, args))
+    elif args.cmd == "review":
+        raise SystemExit(cmd_review(cfg, args))
     elif args.cmd == "quality":
         cmd_quality(cfg, args.pin, args.window)
     elif args.cmd == "feedback":

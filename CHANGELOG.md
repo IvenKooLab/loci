@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Trusted capture** (`loci capture`, `loci review`, MCP `brain_capture`,
+  `[capture] mode`): a model may propose memories, never decide them. A
+  proposal is written only when its evidence is a verbatim span of something
+  the *user* said, it is a durable fact rather than a guess, a question or an
+  instruction addressed to an AI system, and nothing about it is uncertain
+  (tentative wording, a number with no unit, a negated value). Everything
+  else is held for `loci review`. The scope is set by the caller and cannot be
+  chosen by the model. Messages that carry a credential are withheld locally
+  before the request is built and never logged. Each candidate is claimed by
+  event key, so a replayed conversation is decided once and a rejected
+  proposal stays rejected; an accepted note whose indexing failed is kept and
+  retried against the same file. `loci chat` now captures what the user said
+  even when the knowledge base had no answer — the case it used to skip.
 - Search a Markdown folder without model credentials using `search --vault DIR`
   or expose only `brain_search` over stdio with `serve --vault DIR` (Python).
 - BM25 now tokenizes each query and computes its term weights once per search.

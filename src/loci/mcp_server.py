@@ -247,6 +247,25 @@ TOOLS = [
         },
     },
     {
+        "name": "brain_capture",
+        "description": "Propose durable memories from messages the host hands over "
+                       "explicitly (id, role, at, text). The assistant's own words are "
+                       "never evidence and a proposal is written only when its evidence "
+                       "is a verbatim span of something the user said; anything uncertain "
+                       "is held for `loci review`. The model cannot choose the scope. "
+                       "Disabled unless [capture] mode is set.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["messages"],
+            "properties": {
+                "messages": {"type": "array", "items": {"type": "object"},
+                             "description": "messages in order: {id, role: user|assistant, at, text}"},
+                "scope": {"type": "string", "description": "the project these belong to"},
+            },
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
+    },
+    {
         "name": "brain_governance",
         "description": "Read-only lifecycle scan of the configured sources. Reports "
                        "notes whose frontmatter marks them superseded but which are "
@@ -608,6 +627,33 @@ class Brain:
                          "`never-cited` = old and unused. Remove with brain_forget.")
         return "\n".join(lines)
 
+    def capture(self, messages, scope=None) -> str:
+        """A host hands over messages on purpose; nothing is observed behind its back."""
+        from loci import capture as capture_mod
+        if not isinstance(messages, list) or not messages:
+            return "capture: messages must be a non-empty list"
+        clean = []
+        for m in messages:
+            if not isinstance(m, dict) or not isinstance(m.get("text"), str) \
+                    or not isinstance(m.get("id"), str):
+                return "capture: every message needs a string id and text"
+            role = m.get("role", "user")
+            if role not in ("user", "assistant"):
+                return "capture: role must be user or assistant"
+            clean.append({"id": m["id"], "role": role, "at": str(m.get("at", "")),
+                          "text": m["text"]})
+        cfg = self._load_cfg()             # the config is loaded lazily; reading
+        if cfg is None:                    # self._cfg directly saw None and said "off"
+            return "capture: config.toml could not be read; nothing was sent"
+        mode = capture_mod.resolve_mode(cfg, "mcp")
+        if mode == "off":
+            return ("capture is off for MCP. Set [capture] mode = \"review\" in config.toml "
+                    "to hold proposals for `loci review`, or \"auto\" to write them.")
+        report = capture_mod.CaptureService(cfg).submit(
+            clean, scope=scope if isinstance(scope, str) and scope.strip() else None,
+            source="mcp")
+        return f"capture ({mode}): {report.summary()}"
+
     def governance(self, stale_days: int | None = None) -> str:
         # every other index-backed tool answers setup guidance when loci is
         # not configured; these two read self._cfg directly and used to die
@@ -928,6 +974,8 @@ def _call_tool(brain: Brain, name: str, args: dict) -> str:
         return brain.state_get(args["type"], args["key"])
     if name == "brain_state_list":
         return brain.state_list(args.get("type_prefix", ""))
+    if name == "brain_capture":
+        return brain.capture(args.get("messages") or [], args.get("scope"))
     if name == "brain_governance":
         return brain.governance(args.get("stale_days"))
     if name == "brain_quality":
@@ -969,6 +1017,10 @@ def _vault_request(req_id, method, params, index):
             annotations={"readOnlyHint": True})]})
     if method != "tools/call":
         return _err(req_id, -32601, f"method not found: {method}")
+    if params.get("name") == "brain_capture":
+        return _err(req_id, -32602,
+                    "brain_capture is not available in vault mode: a read-only vault "
+                    "never writes, and nothing is sent to a model")
     if params.get("name") != "brain_search":
         return _err(req_id, -32602, "only brain_search is available in vault mode")
     args = params.get("arguments", {})

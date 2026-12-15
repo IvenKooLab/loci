@@ -59,6 +59,7 @@ class Config:
     store: dict = field(default_factory=dict)
     state: dict = field(default_factory=dict)
     governance: dict = field(default_factory=dict)
+    capture: dict = field(default_factory=dict)   # [capture] mode; absent = legacy
     sources: list = field(default_factory=list)
     harnesses: list = field(default_factory=list)   # [[harness]] entries
     auth: list = field(default_factory=list)        # [[auth.tokens]] entries
@@ -169,6 +170,7 @@ def load(path: str = "config.toml") -> Config:
                   file=sys.stderr)
         cfg.harnesses = raw.get("harness", [])
         cfg.auth = raw.get("auth", {}).get("tokens", [])
+        cfg.capture = raw.get("capture", {})   # no default: absent means legacy
     else:
         print(f"[warn] {path} not found — using defaults "
               f"(first run: cp config.example.toml config.toml)", file=sys.stderr)

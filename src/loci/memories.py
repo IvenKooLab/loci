@@ -59,8 +59,13 @@ def slugify(title: str) -> str:
 
 
 def write_memory(mem_dir: str, text: str, title: str | None = None,
-                 tags: list[str] | None = None) -> str:
-    """Write one memory note; returns the absolute file path."""
+                 tags: list[str] | None = None,
+                 extra: dict[str, str] | None = None) -> str:
+    """Write one memory note; returns the absolute file path.
+
+    `extra` adds frontmatter keys (scope, effective, a source message id).
+    Values go through the same quoting as the title, so a value with ` #`
+    or a newline cannot end the frontmatter early or inject another key."""
     d = Path(mem_dir).expanduser()
     d.mkdir(parents=True, exist_ok=True)
     if not isinstance(text, str):
@@ -107,7 +112,9 @@ def write_memory(mem_dir: str, text: str, title: str | None = None,
              f"tags: [{', '.join(frontmatter_scalar(t) for t in tag_list)}]\n"
              f"created: {iso}\n"
              f"title: {frontmatter_scalar(title)}\n"
-             "---\n")
+             + "".join(f"{frontmatter_scalar(str(k))}: {frontmatter_scalar(v)}\n"
+                       for k, v in (extra or {}).items())
+             + "---\n")
     tmp = path.with_suffix(f".md.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(f"{front}# {title}\n\n{text.strip()}\n", encoding="utf-8")
     tmp.replace(path)                          # atomic + overwrites on Windows

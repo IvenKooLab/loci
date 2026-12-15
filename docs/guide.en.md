@@ -201,6 +201,27 @@ paths = ["~/notes/from-my-agent"]
   doing lately?")
 
 
+## Capture and review
+
+A model can *propose* memories from a conversation; it never decides what is
+written. A proposal becomes a note only when its evidence is a verbatim span
+of something you said, it is a durable fact rather than a guess or a question,
+and nothing about it is uncertain. Everything else waits for you:
+
+```bash
+loci capture --file chat.jsonl --dry-run        # what would be sent, and how much
+loci capture --file chat.jsonl --yes --scope Aurora
+loci review list                               # evidence shown with each proposal
+loci review accept <id>                        # writes the note and indexes it
+```
+
+Nothing is sent to the model without `--yes`, and messages carrying a
+credential are withheld on your machine before the request is built. Set
+`[capture] mode` in `config.toml`: `"review"` holds every proposal for you
+(recommended), `"auto"` writes the ones that pass every check, `"off"` disables
+it. An MCP host can hand messages over with `brain_capture`; a read-only
+`--vault` never offers it.
+
 ## Web console
 
 `loci serve-http` now ships a built-in console at `http://127.0.0.1:8765/ui`
