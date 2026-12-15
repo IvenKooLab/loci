@@ -1,0 +1,32 @@
+{
+  "loci": {
+    "dev": {
+      "queries": 52,
+      "supported": 24,
+      "unsupported": 28,
+      "errors": 0,
+      "miss": 0,
+      "action_correct": 23,
+      "value_correct": 24,
+      "forbidden_leaks": 0,
+      "evidence_correct": 24,
+      "evidence_hit1": 24,
+      "evidence_hit5": 24
+    },
+    "holdout": {
+      "queries": 34,
+      "supported": 21,
+      "unsupported": 13,
+      "errors": 0,
+      "miss": 0,
+      "action_correct": 18,
+      "value_correct": 21,
+      "forbidden_leaks": 0,
+      "evidence_correct": 21,
+      "evidence_hit1": 21,
+      "evidence_hit5": 21
+    },
+    "extractor": "scripted (NOT a model)",
+    "corpus": "71b9ea3f20698ca2"
+  }
+}
