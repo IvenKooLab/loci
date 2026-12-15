@@ -42,16 +42,20 @@ class BM25:
     def score(self, query: str) -> list[tuple[str, float]]:
         """Return [(key, score)] sorted by descending BM25 score (positive only)."""
         results: list[tuple[str, float]] = []
+        # Query tokens and inverse document frequencies are shared by all chunks.
+        weights = []
+        for term in self._tok(query):
+            df = self.df.get(term)
+            if df:
+                weights.append((term, math.log(1 + (self._n - df + 0.5) / (df + 0.5))))
+        if not weights:
+            return []
         for key, freq in self.tf.items():
             dl = self.dl[key]
             if not dl:
                 continue
             s = 0.0
-            for term in self._tok(query):
-                df = self.df.get(term)
-                if not df:
-                    continue
-                idf = math.log(1 + (self._n - df + 0.5) / (df + 0.5))
+            for term, idf in weights:
                 tf = freq.get(term, 0)
                 if not tf:
                     continue

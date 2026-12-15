@@ -2,7 +2,39 @@
 
 Obsidian keeps editing your Markdown; loci builds a separate index and exposes cited passages to AI clients through MCP. This guide describes the current source checkout. Back up your vault and start with a small, non-sensitive test corpus.
 
-**Select data deliberately:** loci recursively scans supported files, including Markdown under `.obsidian`, other hidden folders, and some symlinked files. It does not honor Obsidian's exclusions. Your embedding provider receives indexed text; your chat provider receives the question and retrieved excerpts. Use a filtered copy or a safe subdirectory if the vault contains data you do not want indexed or sent to providers.
+## Read-only search
+
+Run from this checkout with Python 3.11+ and no third-party packages. The example vault ships with the repository.
+
+```bash
+python main.py search --vault tests/fixtures/obsidian-vault "温室项目传感器选型负责人是谁？" -k 1
+# [1] Projects/传感器决策.md > 温室项目 > 传感器选型
+```
+
+Point the command at your own folder. Filter with `--tag decision` or `--in Projects/`. Add `--json` for relative paths, headings, excerpts and BM25 scores. Use keywords in the language of your notes. Search returns passages without generating answers.
+
+For clients using `mcpServers`, replace all three absolute paths below. Ask your assistant to “Use brain_search to find the rollback criteria. Cite the file and heading for each condition and flag missing evidence.”
+
+```json
+{
+  "mcpServers": {
+    "loci-vault": {
+      "command": "/absolute/path/to/python3",
+      "args": ["/absolute/path/to/loci/main.py", "serve", "--vault", "/absolute/path/to/notes"]
+    }
+  }
+}
+```
+
+CLI searches rescan the folder. MCP builds an in-memory snapshot at startup. Restart it after edits. Only `brain_search` is exposed. Vault mode recursively reads UTF-8 `.md` and `.markdown` files, skipping dotfiles, dot directories and symlinks inside the folder. Obsidian exclusions do not apply. loci makes no model calls and saves no index. Clients receive matching passages and may send them to their model, so choose a folder you want to share.
+
+### Reproduce the retrieval checks
+
+With development dependencies installed, run `python -m pytest -q tests/test_offline_vault.py`. The first hit matches the file, heading and evidence on 5/5 synthetic Obsidian cases. On a separate bilingual set, 27/28 queries return the expected file first. The miss asks in English about Chinese meeting notes with no matching keywords. These small fixtures measure retrieval regressions, not answer accuracy on your own notes.
+
+## Full instance
+
+**Select data deliberately:** loci recursively scans supported files, skipping dot directories such as `.obsidian` but potentially including symlinked files. It does not honor Obsidian's exclusions. Your embedding provider receives indexed text; your chat provider receives the question and retrieved excerpts. Use a filtered copy or a safe subdirectory if the vault contains data you do not want indexed or sent to providers.
 
 ## Setup
 

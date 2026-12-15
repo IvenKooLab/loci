@@ -4,6 +4,8 @@
 
 Requires Python 3.11+ (`pip install loci-rag`); `loci demo` is a zero-config, keyword-only tour, and `config.toml` selects the embedding/chat providers for hybrid search. `loci-mcp` speaks MCP over stdio; the Python console listens at `http://127.0.0.1:8765/ui` (the native Rust GUI uses 8790). All MCP clients should point at the same `LOCI_HOME` instance to share config, index, memories and state. Files and the index stay on the machine; the native build stores everything in one SQLite file and needs no Python runtime.
 
+From a Python source checkout, run `python main.py search --vault DIR "keywords" --json` for local Markdown excerpts with file and heading citations. `python main.py serve --vault DIR` exposes only brain_search on a read-only startup snapshot. These commands need no provider configuration or installed dependencies. Restart the server to reload edits. The client receives the returned excerpts.
+
 ## Docs
 
 - [README (English)](https://raw.githubusercontent.com/IvenKooLab/loci/main/README.md): Quick start, MCP setup, tool table, memory boundaries and the web console.

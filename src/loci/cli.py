@@ -749,6 +749,9 @@ def main() -> None:
 
     p_search = sub.add_parser("search", help="retrieval only (no LLM call)")
     p_search.add_argument("query")
+    p_search.add_argument("--vault", metavar="DIR",
+                          help="search Markdown offline, without config or a saved index")
+    p_search.add_argument("--json", action="store_true", help="JSON results with --vault")
     p_search.add_argument("--tag", help="filter hits by frontmatter tag")
     p_search.add_argument("--in", dest="path_contains", metavar="PATH",
                           help="only hits whose source path contains this substring")
@@ -799,7 +802,9 @@ def main() -> None:
 
     sub.add_parser("chat", help="multi-turn Q&A loop with conversation memory")
     sub.add_parser("watch", help="keep the index current by polling sources")
-    sub.add_parser("serve", help="run the MCP server over stdio (alias for mcp_server.py)")
+    p_serve = sub.add_parser("serve", help="run the MCP server over stdio (alias for mcp_server.py)")
+    p_serve.add_argument("--vault", metavar="DIR",
+                         help="expose only read-only Markdown search over a startup snapshot")
     p_graph = sub.add_parser("graph", help="knowledge graph over memories/wiki (build | show)")
     p_graph.add_argument("action", choices=["build", "show"])
     p_graph.add_argument("entity", nargs="?", help="entity to inspect (omit to list hubs)")
@@ -876,6 +881,25 @@ def main() -> None:
     sub.add_parser("doctor", help="check config, endpoints, and store health")
 
     args = parser.parse_args()
+    if getattr(args, "vault", None) is not None:
+        from loci.offline import format_hits, open_vault, results
+        if args.cmd == "search" and any(v is not None for v in
+                                         (args.since, args.exact, args.rerank)):
+            parser.error("--vault supports --tag, --in, -k and --json only")
+        try:
+            index = open_vault(args.vault)
+            if args.cmd == "serve":
+                from loci.mcp_server import serve
+                serve(vault=index)
+            else:
+                hits = results(index, args.query, 5 if args.k is None else args.k,
+                               args.tag, args.path_contains)
+                print(json.dumps(hits, ensure_ascii=False) if args.json else format_hits(hits))
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        return
+    if args.cmd == "search" and args.json:
+        parser.error("--json requires --vault DIR")
     if args.cmd == "demo":
         # dispatched before config.load(): the point of `loci demo` is that it
         # runs with no config.toml, no credentials and no network

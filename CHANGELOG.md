@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Search a Markdown folder without model credentials using `search --vault DIR`
+  or expose only `brain_search` over stdio with `serve --vault DIR` (Python).
+- BM25 now tokenizes each query and computes its term weights once per search.
+
 ## v0.10.3 — 2026-12-14
 
 A fixes-only release: nothing has been added since v0.10.2, and each fix has

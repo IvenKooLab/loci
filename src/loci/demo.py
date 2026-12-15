@@ -17,8 +17,8 @@ import sys
 import time
 from pathlib import Path
 
-from loci import chunker, loaders
-from loci.bm25 import BM25
+from loci import loaders
+from loci.offline import KeywordIndex
 
 CORPUS = Path(__file__).resolve().parent / "demo_notes"
 DEFAULT_DIR = "loci-demo-notes"
@@ -26,8 +26,6 @@ DEFAULT_DIR = "loci-demo-notes"
 # directory that carries it and touches nothing else (see ensure_corpus).
 STAMP = ".loci-demo"
 
-# same defaults as [chunk] in config.example.toml
-CHUNK_SIZE, CHUNK_OVERLAP = 800, 100
 K = 3
 
 SAMPLE_QUERIES = [
@@ -89,53 +87,9 @@ def ensure_corpus(dest: Path, reset: bool = False) -> tuple[int, bool]:
     return sum(1 for _ in dest.rglob("*.md")), copied
 
 
-class DemoIndex:
-    """In-memory chunk index over a directory, ranked by BM25 only."""
-
+class DemoIndex(KeywordIndex):
     def __init__(self, root: Path):
-        self.root = Path(root).resolve()   # scan_sources resolves; match it so
-                                           # citations stay relative on macOS
-                                           # (/var -> /private/var symlink)
-        self.chunks: dict[str, dict] = {}
-        docs = loaders.scan_sources([{"path": str(self.root)}])
-        for doc in docs:
-            size, overlap = chunker.params_for(
-                doc, {"size": CHUNK_SIZE, "overlap": CHUNK_OVERLAP})
-            for part in chunker.split_markdown(doc["content"], size, overlap):
-                cid = f"{len(self.chunks):04d}"
-                self.chunks[cid] = {
-                    "id": cid,
-                    "text": part["text"],
-                    "section": part["section"],
-                    "source": self._rel(doc["path"]),
-                    "tags": doc["tags"],
-                }
-        self.bm25 = BM25({cid: c["text"] for cid, c in self.chunks.items()})
-        self.files = len(docs)
-
-    def _rel(self, path: str) -> str:
-        try:
-            return Path(path).relative_to(self.root).as_posix()
-        except ValueError:      # resolved through a symlink — keep the tail
-            return Path(path).name
-
-    def search(self, query: str, tag: str | None = None,
-               path_contains: str | None = None, k: int = K) -> list[dict]:
-        hits = [dict(self.chunks[cid], score=score)
-                for cid, score in self.bm25.score(query)]
-        if tag:
-            want = tag.lower()
-            hits = [h for h in hits
-                    if want in [t.strip().lower()
-                                for t in h["tags"].split(",") if t.strip()]]
-        if path_contains:
-            needle = path_contains.lower().replace("\\", "/")
-            hits = [h for h in hits if needle in h["source"].lower()]
-        if hits:
-            top = hits[0]["score"] or 1.0
-            for h in hits:
-                h["rel"] = h["score"] / top
-        return hits[:k]
+        super().__init__(root, loaders.scan_sources([{"path": str(root.resolve())}]))
 
 
 _MD_NOISE = re.compile(r"\*\*|\*|`|^#{1,6}\s+|^[-*]\s+", re.M)
