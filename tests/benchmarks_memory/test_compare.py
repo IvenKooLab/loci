@@ -91,8 +91,14 @@ def test_mem0_is_unsupported_with_the_exact_missing_settings(monkeypatch):
     try:
         monkeypatch.setenv("MEM0_HOME", str(tmp))
         ready, why = mem0.preflight()
-        assert not ready and "missing" in why and "MEM0_LLM_API_KEY" in why
-        assert "no extraction is possible" in why
+        assert not ready
+        # CI does not install the optional competitor package; a developer
+        # machine might. Both must be reported honestly, neither fabricated.
+        if "not installed" in why:
+            assert "mem0ai" in why
+        else:
+            assert "missing" in why and "MEM0_LLM_API_KEY" in why
+            assert "no extraction is possible" in why
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
