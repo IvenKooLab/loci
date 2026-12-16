@@ -1,4 +1,0 @@
-python -m benchmarks.memory run --track live --systems mem0
-corpus checksum: 23205d23b53a421a
-fixed clock:    2026-06-01T00:00:00+00:00
-extractor:      live

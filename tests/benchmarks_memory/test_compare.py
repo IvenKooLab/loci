@@ -47,7 +47,8 @@ def test_an_unknown_system_is_not_silently_dropped():
 def test_report_never_fabricates_a_live_result():
     text = report.render({}, {})
     assert "No composite total score" in text
-    assert "skipped without credentials" in text
+    assert "runs only with its own credentials" in text
+    assert "No result is fabricated" in text
     assert "| loci | dev |" not in text          # no invented table
 
 
@@ -81,12 +82,19 @@ def test_mem0_is_unsupported_with_the_exact_missing_settings(monkeypatch):
     from benchmarks.memory.adapters import mem0
     for name in ("MEM0_LLM_BASE_URL", "MEM0_LLM_API_KEY", "MEM0_LLM_MODEL"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MEM0_HOME", str(tmp := Path(__file__).parent / ".mem0-test"))
-    ready, why = mem0.preflight()
-    assert not ready and "missing" in why and "MEM0_LLM_API_KEY" in why
-    assert "no extraction is possible" in why
+    # Never point a vendor library's HOME inside the checkout: mem0 and its
+    # dependencies write machine-specific state there, which then ends up in
+    # a commit. Use a real temp directory.
     import shutil
-    shutil.rmtree(tmp, ignore_errors=True)
+    import tempfile
+    tmp = Path(tempfile.mkdtemp(prefix="loci-mem0-test-"))
+    try:
+        monkeypatch.setenv("MEM0_HOME", str(tmp))
+        ready, why = mem0.preflight()
+        assert not ready and "missing" in why and "MEM0_LLM_API_KEY" in why
+        assert "no extraction is possible" in why
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_live_reports_unsupported_instead_of_fabricating_a_score(tmp_path, monkeypatch):
