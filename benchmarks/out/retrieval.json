@@ -1,0 +1,92 @@
+{
+  "corpus": "tests/fixtures/obsidian-vault",
+  "questions": 5,
+  "k": 5,
+  "judgement": "file = right source; evidence = file + section + quote",
+  "systems": {
+    "loci-vault": {
+      "status": "ok",
+      "file_hit1": 5,
+      "file_hit5": 5,
+      "evidence_hit1": 5,
+      "evidence_hit5": 5,
+      "mrr": 1.0,
+      "latency_ms": {
+        "p50": 0.019,
+        "p95": 0.042,
+        "n": 5
+      },
+      "per_case": [
+        {
+          "query": "为什么选用 SHT45 湿度传感器？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "温室节点 Wi-Fi 重连间隔多少秒？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "2400mAh 锂电池目标续航多少天？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "哪个旧电池方案预计续航 12 天？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "温室项目传感器选型负责人是谁？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        }
+      ]
+    },
+    "bm25": {
+      "status": "ok",
+      "file_hit1": 5,
+      "file_hit5": 5,
+      "evidence_hit1": 5,
+      "evidence_hit5": 5,
+      "mrr": 1.0,
+      "latency_ms": {
+        "p50": 0.017,
+        "p95": 0.029,
+        "n": 5
+      },
+      "per_case": [
+        {
+          "query": "为什么选用 SHT45 湿度传感器？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "温室节点 Wi-Fi 重连间隔多少秒？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "2400mAh 锂电池目标续航多少天？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "哪个旧电池方案预计续航 12 天？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        },
+        {
+          "query": "温室项目传感器选型负责人是谁？",
+          "file_rank": 1,
+          "evidence_rank": 1
+        }
+      ]
+    },
+    "qmd": {
+      "status": "unsupported",
+      "reason": "'qmd' is not installed — no result reported"
+    }
+  }
+}

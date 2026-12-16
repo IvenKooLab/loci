@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Public reproducible comparison** (`python -m benchmarks.report`): formats
+  only figures written by the replay and retrieval runs; it recomputes and
+  invents nothing. QMD and Mem0 are listed as unsupported when the packages
+  are absent, never scored as zero and never hidden. Reports strip absolute
+  paths, contain no real chats or credentials, and state plainly that there
+  is no composite total score and no extraction result without a live model.
+  Retrieval comparison reports file and evidence hits separately, MRR and
+  p50/p95 latency beside their counts.
 - **Facts know when they were true.** A note may carry `effective`,
   `expires_at`, `scope`, `override` and `supersedes` in its frontmatter.
   `search --as-of DATE`, `ask --as-of`, `mcp brain_search/brain_ask` and the
