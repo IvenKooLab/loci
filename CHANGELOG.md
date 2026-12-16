@@ -1,39 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.11.0 — 2026-12-16
 
-- **Fixed three independently reported gaps.** Two projects submitting the
-  same message id and words now produce two memories: the event key includes
-  the project. Accepting a correction now writes its `supersedes` link at
-  write time, independently of embedding-index success, so a written decision
-  no longer stays `disputed` when the index is down. Timeline and index paths
-  are canonicalised together, so a symlinked root no longer makes every note
-  look untracked and disables validity filtering.
-- The replay adapter now uses loci's production retriever instead of a
-  benchmark-only ranking. Live systems are preflighted individually: mem0 is
-  driven through its real API and reports the exact missing credentials rather
-  than a fabricated score.
-- **Public reproducible comparison** (`python -m benchmarks.report`): formats
-  only figures written by the replay and retrieval runs; it recomputes and
-  invents nothing. QMD and Mem0 are listed as unsupported when the packages
-  are absent, never scored as zero and never hidden. Reports strip absolute
-  paths, contain no real chats or credentials, and state plainly that there
-  is no composite total score and no extraction result without a live model.
-  Retrieval comparison reports file and evidence hits separately, MRR and
-  p50/p95 latency beside their counts.
-- **Facts know when they were true.** A note may carry `effective`,
-  `expires_at`, `scope`, `override` and `supersedes` in its frontmatter.
-  `search --as-of DATE`, `ask --as-of`, `mcp brain_search/brain_ask` and the
-  HTTP endpoints now filter by validity **before** taking the top-k, and
-  report each hit's status. `search --include-history` keeps replaced notes
-  and labels them instead of quietly dropping them. `--scope` separates the
-  same wording in two projects. `history --as-of DATE --json` shows what was
-  in force at that instant. An expired override hands back to the rule it
-  interrupted; an expired replacement hands back to nothing. Two statements
-  that disagree without either replacing the other are reported as disputed
-  and neither is offered as the answer.
-- Same-stem notes are no longer silently overwritten in the lineage table:
-  all paths are recorded in `ambiguous` and governance reports the conflict.
+The first release of trusted memory: a model may propose a fact, but the user's
+own words, the project it belongs to, and the instant it was true decide what
+is written and what an answer may say. Sixty synthetic scenarios, ten in each
+of six families, run on a fixed clock; the replay track uses loci's production
+retriever, and every capability a system declares it lacks is reported as
+unsupported rather than scored as zero. The three gaps found by independent
+acceptance of the first four batches are fixed here, each with its own
+regression test. No competitor result is claimed without its credentials.
+
+### Added
 - **Trusted capture** (`loci capture`, `loci review`, MCP `brain_capture`,
   `[capture] mode`): a model may propose memories, never decide them. A
   proposal is written only when its evidence is a verbatim span of something
@@ -47,9 +25,44 @@
   proposal stays rejected; an accepted note whose indexing failed is kept and
   retried against the same file. `loci chat` now captures what the user said
   even when the knowledge base had no answer — the case it used to skip.
+- **Facts know when they were true.** A note may carry `effective`,
+  `expires_at`, `scope`, `override` and `supersedes` in its frontmatter.
+  `search --as-of DATE`, `ask --as-of`, `mcp brain_search/brain_ask` and the
+  HTTP endpoints now filter by validity **before** taking the top-k, and
+  report each hit's status. `search --include-history` keeps replaced notes
+  and labels them instead of quietly dropping them. `--scope` separates the
+  same wording in two projects. `history --as-of DATE --json` shows what was
+  in force at that instant. An expired override hands back to the rule it
+  interrupted; an expired replacement hands back to nothing. Two statements
+  that disagree without either replacing the other are reported as disputed
+  and neither is offered as the answer.
 - Search a Markdown folder without model credentials using `search --vault DIR`
   or expose only `brain_search` over stdio with `serve --vault DIR` (Python).
+- **Public reproducible comparison** (`python -m benchmarks.report`): formats
+  only figures written by the replay and retrieval runs; it recomputes and
+  invents nothing. QMD and Mem0 are listed as unsupported when the packages
+  are absent, never scored as zero and never hidden. Reports strip absolute
+  paths, contain no real chats or credentials, and state plainly that there
+  is no composite total score and no extraction result without a live model.
+  Retrieval comparison reports file and evidence hits separately, MRR and
+  p50/p95 latency beside their counts.
 - BM25 now tokenizes each query and computes its term weights once per search.
+
+### Fixed
+
+- Same-stem notes are no longer silently overwritten in the lineage table:
+  all paths are recorded in `ambiguous` and governance reports the conflict.
+- **Fixed three independently reported gaps.** Two projects submitting the
+  same message id and words now produce two memories: the event key includes
+  the project. Accepting a correction now writes its `supersedes` link at
+  write time, independently of embedding-index success, so a written decision
+  no longer stays `disputed` when the index is down. Timeline and index paths
+  are canonicalised together, so a symlinked root no longer makes every note
+  look untracked and disables validity filtering.
+- The replay adapter now uses loci's production retriever instead of a
+  benchmark-only ranking. Live systems are preflighted individually: mem0 is
+  driven through its real API and reports the exact missing credentials rather
+  than a fabricated score.
 
 ## v0.10.3 — 2026-12-14
 
