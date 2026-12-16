@@ -689,17 +689,29 @@ def _make_handler(brain, cfg, entries, audit, queries: "QueryLog | None" = None)
                     # `result` unchanged; `hits` is additive so the console can
                     # render an evidence pane, and text-only clients ignore it
                     started = time.perf_counter()
-                    payload = brain.search_payload(**{
+                    params = {
                         "query": _string_param(body, "query"),
                         "k": body.get("k"),
                         "tag": _string_param(body, "tag"),
-                        "path_contains": _string_param(body, "in")})
+                        "path_contains": _string_param(body, "in")}
+                    # additive: an older host has no as-of surface, so do not
+                    # pass the new keys unless the caller actually used them
+                    moment = _string_param(body, "as_of")
+                    project = _string_param(body, "scope")
+                    if moment or project or body.get("include_history"):
+                        params.update({"as_of": moment, "scope": project,
+                                       "include_history": bool(body.get("include_history"))})
+                    payload = brain.search_payload(**params)
                     _log_query(self.entry, "search", body.get("query", ""),
                                payload, (time.perf_counter() - started) * 1000)
                     return self._json(200, payload)
                 started = time.perf_counter()
-                text = brain.ask(_string_param(body, "question"),
-                                 verify=body.get("verify", False))
+                ask_params = {"verify": body.get("verify", False)}
+                moment = _string_param(body, "as_of")
+                project = _string_param(body, "scope")
+                if moment or project:
+                    ask_params.update({"as_of": moment, "scope": project})
+                text = brain.ask(_string_param(body, "question"), **ask_params)
                 _log_query(self.entry, "ask", body.get("question", ""),
                            None, (time.perf_counter() - started) * 1000)
                 return self._json(200, {"result": text})

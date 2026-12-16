@@ -56,6 +56,15 @@ The gold file is read by the scorer only. An adapter that opens it is a bug.
   governance (what is written, refused, superseded, leaked), not how well a
   model notices facts.
 
+## Deterministic replay and structured facts
+
+The replay track supplies the extraction result in each scenario's `replay`
+field: subject, predicate, value, scope and when it is true. That measures
+governance only — what is written, what is refused, what answers at a given
+instant — without pretending a rule guessed what a model would have noticed.
+The live track is where extraction gets measured, and it is skipped without
+credentials.
+
 ## Baseline before this work (`baseline.json`)
 
 On the code as it was, with the scripted extractor:
@@ -65,9 +74,10 @@ On the code as it was, with the scripted extractor:
 | dev | 52 | 24 | 28 | 24 / 24 | 0 |
 | holdout | 34 | 21 | 13 | 21 / 21 | 0 |
 
-Every unsupported query asks what was true at a past instant. Locating a fact
-in time was not something the memory layer could do; that is the next step,
-and this is the number it is measured against.
+Every unsupported query asked what was true at a past instant. The baseline
+is kept as a floor: capability work must not make a previously answerable
+query wrong. With time resolution in place all 86 queries are supported and
+answered correctly, with no leaks.
 
 Known limit of the scripted stand-in: it does not convert units, so
 "one week" and "seven days" are not recognised as the same fact

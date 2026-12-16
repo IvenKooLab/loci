@@ -201,6 +201,24 @@ paths = ["~/notes/from-my-agent"]
   doing lately?")
 
 
+## Asking about a time
+
+A memory can be true at one date and false at another. Give the note
+`effective:` (when it starts) and `expires_at:` (when it stops, if the person
+actually said), and add `override: true` for a temporary stand-in that should
+hand back to the rule underneath when it ends.
+
+```bash
+loci search "what database does Aurora use" --as-of 2026-03-15 --scope Aurora
+loci ask "what database does Aurora use" --as-of 2026-06-01 --scope Aurora
+loci search "database" --include-history       # keep old values, labelled
+loci history aurora --as-of 2026-03-15 --json
+```
+
+`--as-of` accepts a date or a full timestamp. A bare date means midnight in
+your machine's time zone. If two notes disagree and neither says it replaces
+the other, loci says so instead of picking one at random.
+
 ## Capture and review
 
 A model can *propose* memories from a conversation; it never decides what is

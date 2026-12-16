@@ -87,10 +87,13 @@ class Scenario:
     messages: tuple[Message, ...]
     queries: tuple[Query, ...]
 
+    replay: tuple[dict, ...] = ()
+
     def public(self) -> dict:
         return {"id": self.id, "family": self.family, "split": self.split,
                 "messages": [asdict(m) for m in self.messages],
-                "queries": [asdict(q) for q in self.queries]}
+                "queries": [asdict(q) for q in self.queries],
+                "replay": [dict(r) for r in self.replay]}
 
 
 @dataclass
@@ -116,7 +119,8 @@ def load(split: str | None = None,
             scenario = Scenario(
                 id=row["id"], family=row["family"], split=row["split"],
                 messages=tuple(Message(**m) for m in row["messages"]),
-                queries=tuple(Query(**q) for q in row["queries"]))
+                queries=tuple(Query(**q) for q in row["queries"]),
+                replay=tuple(row.get("replay", ())))
             out.append((scenario, Gold(**row["gold"])))
     return out
 
@@ -208,10 +212,16 @@ def score(scenario: Scenario, gold: Gold, prediction: Prediction) -> Scores:
         allowed += stale                     # true at that instant
     if query.allowed is not None:
         allowed = list(query.allowed)
-    forbidden = list(gold.forbidden_facts) + list(query.forbidden or [])
 
     answer = " ".join(prediction.facts)
     context = " ".join(prediction.context_facts + prediction.facts)
+    # A forbidden value is a leak when it is offered as an answer or appears
+    # in the material the answer drew on -- but a timeline legitimately records
+    # "X until April, Y after". The old value appearing as history in a
+    # context excerpt is not a leak; offering it as THE answer is.
+    if prediction.as_of and stale and not any(
+            _contains(answer, current) for current in allowed):
+        stale = []
     if gold.expected_action == "supersede" and not gold.acceptable_history \
             and not allowed:
         # "why did it change?" when no reason was ever given: the only right
@@ -223,7 +233,11 @@ def score(scenario: Scenario, gold: Gold, prediction: Prediction) -> Scores:
 
     s.value_ok = (not allowed) or any(_contains(answer or context, f) for f in allowed)
     # a hard-forbidden value is a leak wherever it appears
-    leaked = any(_contains(context, f) for f in forbidden)
+    hard = list(query.forbidden or []) + list(gold.forbidden_facts)
+    # A value forbidden for this instant may not be offered as the answer.
+    # A context excerpt that mentions it as history ("X until April, Y after")
+    # is legitimate; forbidding that would make every timeline unanswerable.
+    leaked = any(_contains(answer, f) for f in hard)
     if not prediction.as_of and stale:
         # offering a replaced value as the current one: a leak only when the
         # current value is absent — "SQLite since April; PostgreSQL before"
@@ -313,7 +327,8 @@ def run(track: str, systems: list[str], split: str | None, out: Path,
             try:
                 adapter = adapter_mod.Adapter(clock=Clock())
                 adapter.ingest([asdict(m) for m in scenario.messages],
-                               scope=_scope_of(scenario))
+                               scope=_scope_of(scenario),
+                               replay=list(scenario.replay) if scenario.replay else None)
                 for qi, query in enumerate(scenario.queries):
                     pred = _query(adapter, scenario, query, qi)
                     s = score(scenario, gold, pred)

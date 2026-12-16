@@ -34,7 +34,11 @@ def make_retriever(cfg, embedder, store):
     from loci.retriever import Retriever
     import os as _os
     fb_path = _os.path.join(cfg.store["path"], "feedback.jsonl")
-    return Retriever(embedder, store, cfg.top_k["search"],
+    from loci.timeline import Timeline
+    # memories first: a decision recorded there outranks a copy of it elsewhere
+    roots = {str(Path(r).resolve()) for r in [cfg.memories["path"]] +
+             [str(s["path"]) for s in cfg.sources if s.get("path")]}
+    return Retriever(embedder, store, cfg.top_k["search"], timeline=Timeline(roots),
                      hybrid=cfg.retrieval["hybrid"], rrf_k=cfg.retrieval["rrf_k"],
                      rerank=cfg.retrieval.get("rerank", False), llm_cfg=cfg.llm,
                      feedback_path=fb_path,
@@ -109,40 +113,73 @@ def cmd_ingest(cfg, force: bool = False) -> None:
 
 def cmd_search(cfg, query: str, tag: str | None = None, rerank: bool | None = None,
                path_contains: str | None = None, since: float | None = None,
-               exact: str | None = None, rerank_with: str | None = None) -> None:
+               exact: str | None = None, rerank_with: str | None = None,
+               as_of: str | None = None, scope: str | None = None,
+               include_history: bool = False) -> None:
     # blank queries reach the embedding endpoint as "" and come back as a raw
     # provider 400 — the MCP layer rejects them, the CLI entry did not
     if not (query or "").strip():
         sys.exit("loci: empty query — pass the text to search for")
+    moment = _moment(as_of)
     embedder, store = build(cfg)
     hits = make_retriever(cfg, embedder, store).search(
         query, tag=tag, rerank=rerank, path_contains=path_contains,
-        since=since, exact=exact, rerank_with=rerank_with)
+        since=since, exact=exact, rerank_with=rerank_with, as_of=as_of,
+        scope=scope, include_history=include_history)
     if not hits:
-        print("(no results)")
+        print("(no results)" if not scope else f"(no results in scope {scope!r})")
         return
+    print(_moment_line(moment, scope))
     for i, h in enumerate(hits, 1):
         where = f" > {h['section']}" if h["section"] else ""
         sim = f"similarity {1 - h['distance']:.3f}" if h["distance"] is not None else "hybrid hit"
-        print(f"[{i}] {h['source']}{where}  ({sim})")
+        print(f"[{i}] {h['source']}{where}  ({sim}){_state(h)}")
         print(f"    {h['text'][:120].replace(chr(10), ' ')}...")
+
+
+def _moment(as_of: str | None):
+    """`--as-of` as an instant; a value that is not a date is an error, not now."""
+    from loci.timeline import parse_query_instant
+    return parse_query_instant(as_of) if as_of else None
+
+
+def _moment_line(moment, scope: str | None) -> str:
+    parts = []
+    if moment:
+        parts.append(f"as of {moment.date().isoformat()} (UTC)")
+    if scope:
+        parts.append(f"project {scope}")
+    return f"({', '.join(parts)})" if parts else ""
+
+
+def _state(hit: dict) -> str:
+    return "" if hit.get("validity") in (None, "valid", "untracked") else \
+        f"  [{hit['validity'].replace('_', ' ')}]"
 
 
 def cmd_ask(cfg, question: str, rerank: bool | None = None,
             path_contains: str | None = None, since: float | None = None,
             verify: bool = False, rerank_with: str | None = None,
-            rewrite: bool | None = None) -> None:
+            rewrite: bool | None = None, as_of: str | None = None,
+            scope: str | None = None, include_history: bool = False) -> None:
     if not (question or "").strip():       # same blank-query guard as search
         sys.exit("loci: empty question — pass the text to ask about")
     from loci.retriever import Retriever, answer, verify_answer
     embedder, store = build(cfg)
     retriever = make_retriever(cfg, embedder, store)
+    options = {}
+    if as_of is not None or scope is not None or include_history:
+        options = {"as_of": as_of, "scope": scope, "include_history": include_history}
     hits = retriever.search(question, rerank=rerank,
                             path_contains=path_contains, since=since,
-                            rerank_with=rerank_with, rewrite=rewrite)
+                            rerank_with=rerank_with, rewrite=rewrite, **options)
     if not hits:
         print("(nothing relevant in the knowledge base)")
         return
+    moment = _moment(as_of)
+    note = _moment_line(moment, scope)
+    if note:
+        print(note)
     from loci import supersede
     supersede.annotate(hits, supersede.table_for(cfg.sources, cfg.memories.get("path", "")))
     stale = [h for h in hits if h.get("superseded_by")]
@@ -150,7 +187,11 @@ def cmd_ask(cfg, question: str, rerank: bool | None = None,
         print("(note: %d excerpt(s) are superseded — see `loci history`)\n"
               % len(stale))
     print("Answer:\n")
-    reply = answer(cfg.llm, question, hits)
+    if moment:
+        reply = answer(cfg.llm, question, hits,
+                       moment=moment.date().isoformat())
+    else:
+        reply = answer(cfg.llm, question, hits)
     print(reply)
     from loci.citations import save_last_ask
     save_last_ask(cfg.store["path"], question, hits)
@@ -158,14 +199,25 @@ def cmd_ask(cfg, question: str, rerank: bool | None = None,
         print("\n" + verify_answer(cfg.llm, question, reply, hits))
 
 
-def cmd_history(cfg, name: str) -> None:
+def cmd_history(cfg, name: str, as_of: str | None = None,
+                as_json: bool = False) -> None:
     """Walk a decision's supersession chain, oldest first.
 
     Reads `supersedes` / `effective` from note frontmatter — no LLM, no
     database. Answers both "what should I do now?" and "why did it change?".
+    With --as-of it shows what was in force at that instant instead.
     """
+    from datetime import datetime, timezone
     from loci import supersede
+    moment = _moment(as_of)
+    if as_of and moment is None:
+        sys.exit("loci: --as-of needs a date, e.g. 2026-03-15")
     table = supersede.table_for(cfg.sources, cfg.memories.get("path", ""))
+    collisions = supersede.collisions(table)
+    if collisions and not as_json:
+        for stem, others in collisions.items():
+            print(f"(ambiguous: {stem!r} names {len(others) + 1} files; "
+                  f"showing {table[stem]['path']} only)")
     if not table:
         print("(no supersession history — add `supersedes: <note>` and "
               "`effective: YYYY-MM-DD` to a note's frontmatter)")
@@ -177,12 +229,39 @@ def cmd_history(cfg, name: str) -> None:
         print(f"(no note matching '{name}' in the supersession history)")
         print("known chains: " + ", ".join(sorted(table)))
         return
+    from loci.timeline import Timeline, status_of
+    roots = {str(Path(r).resolve()) for r in [cfg.memories["path"]] +
+             [str(src["path"]) for src in cfg.sources if src.get("path")]}
+    timeline = Timeline(roots)
+    records = timeline.records()
     for key in matches:
         line = supersede.chain(table, key)
+        current = supersede.current_of(table, key)
+        if as_json:
+            print(json.dumps({
+                "name": key,
+                "as_of": as_of[:10] if as_of else None,
+                "path": table[key]["path"],
+                "chain": [dict(entry, status=status_of(
+                    records, entry.get("path", ""), moment or datetime.now(timezone.utc)))
+                          for entry in line],
+                "current": current["stem"] if current else None,
+                "ambiguous": collisions.get(key, [])}, ensure_ascii=False, indent=2))
+            continue
         print(f"{table[key]['path']}")
         print(supersede.describe(line))
-        current = supersede.current_of(table, key)
-        if current and current["stem"] != key:
+        if moment:
+            # One line per statement in the timeline, in effect order — the
+            # same resolution search uses, so history and answers agree.
+            for rec in sorted(records, key=lambda r: r.effective):
+                if rec.subject.lower() != key.lower() \
+                        and Path(rec.path).stem.lower() != key.lower():
+                    continue
+                state = status_of(records, rec.path, moment)
+                print(f"  {as_of[:10]}: {rec.value!r} — {state}"
+                      + (f" (since {rec.effective.date()})"
+                         if rec.effective.year > 1 else ""))
+        elif current and current["stem"] != key:
             when = f" (effective {current['effective']})" if current["effective"] else ""
             print(f"\ncurrent decision: {current['stem']}{when}")
         print()
@@ -859,6 +938,11 @@ def main() -> None:
                           help="only files modified on/after DATE (YYYY-MM-DD or YYYY-MM)")
     p_search.add_argument("-e", "--exact", metavar="PHRASE",
                           help="only hits containing this exact phrase")
+    p_search.add_argument("--as-of", dest="as_of", metavar="DATE",
+                          help="what was true at that date (2026-03-15)")
+    p_search.add_argument("--scope", help="only facts recorded for this project")
+    p_search.add_argument("--include-history", dest="include_history",
+                          action="store_true", help="keep replaced and expired notes, each labelled")
     p_search.add_argument("-k", type=int, help="override top_k")
     p_search.add_argument("--rerank", nargs="?", const=True, default=None,
                           metavar="PROVIDER", help="rerank candidates; optional "
@@ -870,6 +954,9 @@ def main() -> None:
                        help="scope retrieval to paths containing this substring")
     p_ask.add_argument("--since", metavar="DATE", type=parse_since,
                        help="only files modified on/after DATE (YYYY-MM-DD or YYYY-MM)")
+    p_ask.add_argument("--as-of", dest="as_of", metavar="DATE",
+                       help="answer as of that date (2026-03-15)")
+    p_ask.add_argument("--scope", help="only facts recorded for this project")
     p_ask.add_argument("-k", type=int, help="override top_k")
     p_ask.add_argument("--rerank", nargs="?", const=True, default=None,
                        metavar="PROVIDER", help="rerank candidates; optional "
@@ -882,6 +969,10 @@ def main() -> None:
     p_hist = sub.add_parser(
         "history", help="what superseded a decision, and when it took effect")
     p_hist.add_argument("name", help="note name or stem to trace")
+    p_hist.add_argument("--as-of", dest="as_of", metavar="DATE",
+                        help="what was in force at that date (2026-03-15)")
+    p_hist.add_argument("--json", action="store_true",
+                        help="structured chain with status per note")
 
     p_links = sub.add_parser("links", help="show [[wikilink]] outbound/inbound links for a note")
     p_links.add_argument("note", help="note name (stem) to look up")
@@ -1041,18 +1132,22 @@ def main() -> None:
         cfg.validate()
         cmd_search(cfg, args.query, tag=args.tag, rerank=rerank_flag,
                    path_contains=args.path_contains, since=args.since,
-                   exact=args.exact, rerank_with=rerank_with)
+                   exact=args.exact, rerank_with=rerank_with,
+                            as_of=args.as_of, scope=args.scope,
+                            include_history=args.include_history)
     elif args.cmd == "ask":
         cfg.validate()
         cmd_ask(cfg, args.question, rerank=rerank_flag,
                 path_contains=args.path_contains, since=args.since,
                 rerank_with=rerank_with, verify=wants_verify,
-                rewrite=True if getattr(args, "rewrite", False) else None)
+                rewrite=True if getattr(args, "rewrite", False) else None,
+                       as_of=args.as_of, scope=args.scope)
     elif args.cmd == "chat":
         cfg.validate()
         cmd_chat(cfg)
     elif args.cmd == "history":
-        cmd_history(cfg, args.name)
+        cmd_history(cfg, args.name, as_of=args.as_of,
+                    as_json=getattr(args, "json", False))
     elif args.cmd == "links":
         cmd_links(cfg, args.note)
     elif args.cmd == "remember":

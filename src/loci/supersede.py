@@ -52,8 +52,9 @@ def _meta_of(path: Path) -> dict:
 def collect(paths: list[Path]) -> dict[str, dict]:
     """{stem: {path, supersedes, superseded_by, effective}} over the given notes.
 
-    Later files win on a stem collision, which matters because two directories
-    can hold same-named notes — `history` says so rather than guessing.
+    A stem shared by two files is ambiguous: the first path is kept so callers
+    keep working, but every later path is recorded in `ambiguous` rather than
+    silently overwriting it. `collisions()` and governance report the conflict.
     """
     out: dict[str, dict] = {}
     for path in paths:
@@ -69,27 +70,50 @@ def collect(paths: list[Path]) -> dict[str, dict]:
         if not (forward or backward or effective):
             continue
         stem = path.stem
-        entry = out.setdefault(stem, {"stem": stem, "path": str(path),
-                                      "supersedes": "", "superseded_by": "",
-                                      "effective": str(meta.get("effective", "")).strip()})
+        resolved = str(path.resolve())
+        if stem not in out:
+            out[stem] = {"stem": stem, "path": resolved, "supersedes": "",
+                         "superseded_by": "",
+                         "effective": str(meta.get("effective", "")).strip(),
+                         "ambiguous": []}
+        entry = out[stem]
+        if entry["path"] != resolved and resolved not in entry["ambiguous"]:
+            # never overwrite the first path with a later same-named file
+            entry["ambiguous"].append(resolved)
         entry["supersedes"] = forward or entry["supersedes"]
         entry["superseded_by"] = backward or entry["superseded_by"]
-        entry["path"] = str(path)
+        if entry["effective"] == "":
+            entry["effective"] = str(meta.get("effective", "")).strip()
         if entry["effective"] == "":
             entry["effective"] = str(meta.get("effective", "")).strip()
     # a forward pointer implies the reverse one, so a chain can be walked from
     # either end without requiring both files to be annotated. A target that
     # was not itself annotated still needs an entry, or the walk stops at it.
+    # A forward pointer often names the original note, which carries no
+    # lineage fields of its own. Resolve it to the file when exactly one note
+    # with that stem is present; with several, leave the path empty and let
+    # governance report the ambiguity instead of guessing.
+    by_stem: dict[str, list[str]] = {}
+    for path in paths:
+        by_stem.setdefault(path.stem, []).append(str(path.resolve()))
+    for stem, entry in out.items():
+        if not entry["path"] and len(by_stem.get(stem, [])) == 1:
+            entry["path"] = by_stem[stem][0]
     for stem, entry in list(out.items()):
         target = entry["supersedes"]
         if not target:
             continue
         if target not in out:
             out[target] = {"stem": target, "path": "", "supersedes": "",
-                           "superseded_by": "", "effective": ""}
+                           "superseded_by": "", "effective": "", "ambiguous": []}
         if not out[target]["superseded_by"]:
             out[target]["superseded_by"] = stem
     return out
+
+
+def collisions(table: dict) -> dict[str, list[str]]:
+    """Stems that name more than one file; never silently resolved."""
+    return {k: v["ambiguous"] for k, v in table.items() if v.get("ambiguous")}
 
 
 def chain(table: dict, start: str) -> list[dict]:
@@ -197,6 +221,10 @@ def annotate(hits: list[dict], table: dict[str, dict]) -> list[dict]:
     for hit in hits:
         stem = Path(str(hit.get("source", ""))).stem
         entry = table.get(stem)
+        if entry and entry.get("ambiguous"):
+            # two files with this name: marking either one superseded would
+            # quietly retire the wrong note
+            continue
         if entry and entry.get("superseded_by"):
             hit["superseded_by"] = entry["superseded_by"]
             if entry.get("effective"):

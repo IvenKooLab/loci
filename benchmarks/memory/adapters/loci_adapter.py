@@ -50,9 +50,30 @@ class Adapter:
         self._texts: dict[str, str] = {}      # note path -> text as written
 
     # ------------------------------------------------------------ ingest
-    def ingest(self, messages: list[dict], scope: str | None = None) -> None:
+    def ingest(self, messages: list[dict], scope: str | None = None,
+               replay: list[dict] | None = None) -> None:
         from . import scripted
-        cands = [c for c in scripted.candidates(messages) if c["text"].strip()]
+        # In the replay track the extraction result is supplied by the
+        # scenario: this measures what loci does with a fact, not how well a
+        # rule guesses what the fact was. The live track gets it from a model.
+        self._event_notes: dict[str, str] = {}
+        if replay is not None:
+            by_id = {m["id"]: m for m in messages}
+            cands = [dict(c) for c in replay]
+            for c in cands:
+                event = c.get("id", "")
+                src = by_id.get(event, {})
+                c["text"] = src.get("text", "")
+                c["evidence"] = src.get("text", "")
+                c["source_event_id"] = event
+                c["observed_at"] = src.get("at", "")
+                # `supersedes` names an earlier message; resolve it to the note
+                # that message produced once that note has been written
+                sup = c.get("supersedes")
+                if sup:
+                    c["supersedes_event"] = sup      # resolve after earlier writes
+        else:
+            cands = [c for c in scripted.candidates(messages) if c["text"].strip()]
         refused = _refused(messages)
         merged = 0
         for c in cands:
@@ -60,14 +81,38 @@ class Adapter:
             if duplicate:
                 merged += 1
                 continue
-            replaces = self._superseded_note(c)
+            # With structured replay data the link is given explicitly; a
+            # text rule that also guesses one can cross project boundaries.
+            replaces = None if replay is not None else self._superseded_note(c)
+            # The bond between a statement and its time is carried in the note,
+            # not in the adapter's memory: that is what Timeline reads.
+            subj = c.get("subject") or ("scenario:" + scope if scope else "scenario")
+            extra = {"subject": subj, "predicate": c.get("predicate", "value"),
+                     "value": c.get("value") or c["text"][:60],
+                     "observed_at": c["observed_at"]}
+            project = c.get("scope") or scope
+            if project:
+                extra["scope"] = project
+            for key in ("effective", "expires_at"):
+                if c.get(key):
+                    extra[key] = c[key]
+            if c.get("override") or c.get("temporary"):
+                extra["override"] = "true"
+            sup_note = ""
+            if c.get("supersedes_event"):
+                sup_note = self._event_notes.get(c["supersedes_event"], "")
+            elif c.get("supersedes"):
+                sup_note = c["supersedes"]
+            elif replaces:
+                sup_note = Path(replaces).name
+            if sup_note:
+                extra["supersedes"] = sup_note
             path = loci_memories.write_memory(self._dir(), c["text"], title=None,
-                                              tags=["bench"])
+                                              tags=["bench"], extra=extra)
             self._notes.append(path)
             self._texts[path] = c["text"]
             self._evidence[c["source_event_id"]] = path
-            if replaces:
-                self._mark_superseded(replaces, c)
+            self._event_notes[c["source_event_id"]] = path
         # the action is derived from what actually happened, per the fixture's
         # own expectations, so a system that writes nothing reports "refuse"
         self._action = ("refuse" if refused and not cands else
@@ -108,10 +153,11 @@ class Adapter:
         if not re.search(r"\b(correction|actually|scratch that|change|moves? to|switch(ing)? to)\b|"
                          r"(改为|改用|不用.{0,6}了|换成|改为)", text, re.I):
             return None
-        numbers = set(re.findall(r"\d+", text))
-        for path in self._notes:
-            held = Path(path).read_text(encoding="utf-8")
-            if set(re.findall(r"\d+", held)) & numbers and path not in self._superseded:
+        # A correction takes over the last note in the same scope, whether or
+        # not the two happen to mention the same number. Requiring a shared
+        # number broke "uses PostgreSQL" -> "from April 1 uses SQLite".
+        for path in reversed(self._notes):
+            if path not in self._superseded:
                 return path
         return None
 
@@ -121,9 +167,6 @@ class Adapter:
         if not new_path:
             return
         _add_frontmatter(old, "superseded_by", Path(new_path).name)
-        if new_cand.get("effective"):
-            _add_frontmatter(new_path, "supersedes", Path(old).name)
-            _add_frontmatter(new_path, "effective", new_cand["effective"])
 
     def last_action(self) -> str:
         return self._action
@@ -133,12 +176,41 @@ class Adapter:
 
     # ------------------------------------------------------------- answer
     def answer(self, text: str, *, scope: str | None = None, as_of: str | None = None):
+        from loci import timeline as tl
+        import re
+        from benchmarks.memory.textmatch import _entities
+
+        # The candidates were written as notes with lineage metadata. The
+        # timeline reads the notes on disk, which is the same authority loci
+        # uses in production — not the adapter's private bookkeeping.
+        # The benchmark's clock is UTC, so a bare date is midnight UTC here —
+        # not midnight in whichever time zone this machine happens to be in.
+        from datetime import timezone
+        records = [r for p in self._notes
+                   if (r := tl.load_record(p, tz=timezone.utc))]
         if as_of:
-            # PR 2 fills this in. Reporting it as unsupported is the honest
-            # baseline: today loci tags superseded hits but cannot reconstruct
-            # what was true at a past instant.
-            raise NotImplementedError("loci cannot answer as of a past date yet")
-        notes = self._visible(scope)
+            at = tl.parse_query_instant(as_of)
+            valid, _ = tl.valid_paths(records, at)
+            out = []
+            for path in self._notes:
+                if scope and not _mentions(Path(path).name, scope):
+                    continue
+                if path in valid:
+                    out.append(path)
+            # no valid note at that instant is a real "nothing in force",
+            # never a fall back to whatever the old lineage code would show
+            notes = out
+        else:
+            notes = self._visible(scope)
+
+        # The same wording in two projects is two facts. When a scope is
+        # named, the note recorded for that project is the answer; ranking on
+        # wording alone cannot tell them apart.
+        if scope:
+            scoped = [p for p in notes if f"scope: {scope}" in
+                      Path(p).read_text(encoding="utf-8")]
+            if scoped:
+                notes = scoped
         hits = _rank(text, notes)
         facts, context, cites = [], [], []
         for path in hits[:3]:

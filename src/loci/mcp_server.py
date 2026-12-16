@@ -82,6 +82,9 @@ TOOLS = [
                 "k": {"type": "integer", "description": "number of hits to return, 1-20 (default 5)"},
                 "tag": {"type": "string", "description": "only results whose frontmatter tags contain this, e.g. 'rag' or 'memory'"},
                 "in": {"type": "string", "description": "only results whose source path contains this substring, e.g. 'docs/en' or 'projects'"},
+                "as_of": {"type": "string", "description": "what was true at that date (2026-03-15); replaced and expired facts are excluded"},
+                "scope": {"type": "string", "description": "only facts recorded for this project, e.g. Aurora"},
+                "include_history": {"type": "boolean", "description": "keep superseded and expired notes, each labelled with its status"},
             },
             "required": ["query"],
         },
@@ -501,8 +504,9 @@ class Brain:
         return title
 
     def search_payload(self, query: str, k: int | None = None,
-                       tag: str | None = None,
-                       path_contains: str | None = None) -> dict:
+                       tag: str | None = None, path_contains: str | None = None,
+                       as_of: str | None = None, scope: str | None = None,
+                       include_history: bool = False) -> dict:
         """`search()` plus the structured hits it was built from, one pass.
 
         `result` is byte-identical to what `search()` has always returned, so
@@ -522,13 +526,19 @@ class Brain:
 
         def _do() -> dict:
             # k rides as a per-call override — never mutates retriever state
+            extra = ({} if as_of is None and scope is None and not include_history
+                     else {"as_of": as_of, "scope": scope,
+                           "include_history": include_history})
             hits = self._retriever.search(query, tag=tag,
-                                          path_contains=path_contains, k=k)
+                                          path_contains=path_contains, k=k, **extra)
             self._record_citations(hits, query, "search")
             blocks = []
             for i, h in enumerate(hits, 1):
                 where = h["source"] + (f" > {h['section']}" if h["section"] else "")
-                blocks.append(f"[{i}] {where}\n{h['text'][:500]}")
+                when = f" [in force since {h['valid_since']}]" if h.get("valid_since") else ""
+                state = (f" [{h['validity'].replace('_', ' ')}]"
+                         if h.get("validity") not in (None, "valid", "untracked") else "")
+                blocks.append(f"[{i}] {where}{when}{state}\n{h['text'][:500]}")
             return {"result": "\n\n".join(blocks) or "(no results)",
                     "hits": [self._slim_hit(
                         h, title=self._file_title(h.get("source", "")))
@@ -678,11 +688,15 @@ class Brain:
         return quality.report(result)
 
     def search(self, query: str, k: int | None = None,
-               tag: str | None = None, path_contains: str | None = None) -> str:
-        return self.search_payload(query, k=k, tag=tag,
-                                   path_contains=path_contains)["result"]
+               tag: str | None = None, path_contains: str | None = None,
+               as_of: str | None = None, scope: str | None = None,
+               include_history: bool = False) -> str:
+        return self.search_payload(query, k=k, tag=tag, path_contains=path_contains,
+                                   as_of=as_of, scope=scope,
+                                   include_history=include_history)["result"]
 
-    def ask(self, question: str, verify: bool = False) -> str:
+    def ask(self, question: str, verify: bool = False,
+            as_of: str | None = None, scope: str | None = None) -> str:
         if err := self._guard():
             return err
         question = str(question if question is not None else "")[:8000]
@@ -693,7 +707,9 @@ class Brain:
             return "(empty question — pass `question` in the request body)"
 
         def _do() -> str:
-            hits = self._retriever.search(question)
+            extra = ({} if as_of is None and scope is None
+                     else {"as_of": as_of, "scope": scope})
+            hits = self._retriever.search(question, **extra)
             self._record_citations(hits, question, "ask")
             if not hits:
                 return "(nothing relevant in the knowledge base)"
@@ -704,7 +720,12 @@ class Brain:
                 self._cfg.sources,
                 (self._cfg.memories or {}).get("path", "")))
             from loci.retriever import answer, verify_answer
-            reply = answer(self._cfg.llm, question, hits)
+            if as_of:
+                from loci.cli import _moment
+                reply = answer(self._cfg.llm, question, hits,
+                               moment=_moment(as_of).date().isoformat())
+            else:
+                reply = answer(self._cfg.llm, question, hits)
             if verify:
                 reply += "\n\n" + verify_answer(self._cfg.llm, question, reply, hits)
             from loci.citations import save_last_ask
@@ -954,9 +975,12 @@ class Brain:
 def _call_tool(brain: Brain, name: str, args: dict) -> str:
     if name == "brain_search":
         return brain.search(args["query"], k=args.get("k"),
-                            tag=args.get("tag"), path_contains=args.get("in"))
+                            tag=args.get("tag"), path_contains=args.get("in"),
+                            as_of=args.get("as_of"), scope=args.get("scope"),
+                            include_history=bool(args.get("include_history")))
     if name == "brain_ask":
-        return brain.ask(args["question"], verify=bool(args.get("verify")))
+        return brain.ask(args["question"], verify=bool(args.get("verify")),
+                         as_of=args.get("as_of"), scope=args.get("scope"))
     if name == "brain_links":
         return brain.links(args["note"])
     if name == "brain_stats":

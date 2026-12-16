@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Facts know when they were true.** A note may carry `effective`,
+  `expires_at`, `scope`, `override` and `supersedes` in its frontmatter.
+  `search --as-of DATE`, `ask --as-of`, `mcp brain_search/brain_ask` and the
+  HTTP endpoints now filter by validity **before** taking the top-k, and
+  report each hit's status. `search --include-history` keeps replaced notes
+  and labels them instead of quietly dropping them. `--scope` separates the
+  same wording in two projects. `history --as-of DATE --json` shows what was
+  in force at that instant. An expired override hands back to the rule it
+  interrupted; an expired replacement hands back to nothing. Two statements
+  that disagree without either replacing the other are reported as disputed
+  and neither is offered as the answer.
+- Same-stem notes are no longer silently overwritten in the lineage table:
+  all paths are recorded in `ambiguous` and governance reports the conflict.
 - **Trusted capture** (`loci capture`, `loci review`, MCP `brain_capture`,
   `[capture] mode`): a model may propose memories, never decide them. A
   proposal is written only when its evidence is a verbatim span of something

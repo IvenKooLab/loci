@@ -57,7 +57,7 @@ class Retriever:
                  rerank_provider: str = "llm",
                  local_rerank_model: str = "BAAI/bge-reranker-base",
                  feedback_path: str | None = None,
-                 bm25_tokenizer: str = "default"):
+                 bm25_tokenizer: str = "default", timeline=None):
         self.embedder, self.store, self.top_k = embedder, store, top_k
         self.hybrid, self.rrf_k = hybrid, rrf_k
         self.rerank, self.llm_cfg = rerank, llm_cfg
@@ -66,6 +66,10 @@ class Retriever:
         self.bm25_tokenizer = bm25_tokenizer
         self._bm25_cache = BM25Cache()
         self._penalties: dict[str, float] = {}
+        # lifecycle: which notes are in force, replaced, expired or out of scope.
+        # None keeps the behaviour before this existed.
+        self.timeline = timeline
+        self._last_query = ""
         if feedback_path and Path(feedback_path).exists():
             import json as _json
             for line in Path(feedback_path).read_text(encoding="utf-8").splitlines():
@@ -110,9 +114,14 @@ class Retriever:
                rerank: bool | None = None, path_contains: str | None = None,
                since: float | None = None, exact: str | None = None,
                rerank_with: str | None = None, k: int | None = None,
-               rewrite: bool | None = None) -> list[dict]:
+               rewrite: bool | None = None, as_of=None, scope: str | None = None,
+               include_history: bool = False) -> list[dict]:
         limit = max(k if k is not None else self.top_k, 0)
-        filtered = bool(tag or path_contains or since or exact or rerank)
+        at = self._instant(as_of)
+        scope = scope if scope is not None else None
+        timed = (self.timeline is not None and bool(self.timeline.records())) \
+            or as_of is not None or scope is not None
+        filtered = bool(tag or path_contains or since or exact or rerank) or timed
         # over-fetch so fusion and filtering still leave `limit` results —
         # and so a bad-rated chunk can be demoted out of them
         fetch = max(limit * 4, 1) if (self.hybrid or filtered or self._penalties) \
@@ -123,6 +132,7 @@ class Retriever:
             queries = expand_queries(self.llm_cfg, query) or [query]
         # multi-query: retrieve per variant, RRF-fuse across all result lists
         all_ranks: list[list[dict]] = []
+        self._last_query = query
         for q in queries:
             vec = self.embedder.embed([q])[0]
             fh = max(fetch, 1) if len(queries) > 1 else fetch
@@ -144,6 +154,8 @@ class Retriever:
         if exact:
             e = exact.lower()
             fused = [h for h in fused if e in h["text"].lower()]
+        if timed:
+            fused = self._in_force(fused, at, scope, limit, include_history)
         use_rerank = self.rerank if rerank is None else rerank
         if use_rerank:
             provider = rerank_with or self.rerank_provider
@@ -155,6 +167,80 @@ class Retriever:
         # user's rating of this very chunk is the last word
         fused = self._apply_feedback(fused)   # bad-rated chunks sink
         return fused[:limit]
+
+    def _instant(self, as_of):
+        """The instant a query is about: a given --as-of, else "now"."""
+        if as_of is None:
+            from datetime import datetime, timezone
+            return datetime.now(timezone.utc)
+        from .timeline import parse_query_instant
+        return parse_query_instant(as_of)
+
+    def _in_force(self, fused: list[dict], at, scope: str | None, limit: int,
+                  include_history: bool = False) -> list[dict]:
+        """Keep only what is true at `at` for `scope`, before anything is cut.
+
+        Filtering after top-k is the classic failure: when the replaced value
+        is the closer match and k=1, that one result is dropped and the caller
+        sees nothing. So this runs on the over-fetched list, and when removing
+        the stale notes leaves too little, it looks further down the keyword
+        ranking for notes that are still valid.
+        """
+        from .timeline import status_of, valid_paths
+        if self.timeline is None:
+            raise ValueError("an as-of or scoped search needs the instance's notes: "
+                             "construct Retriever with timeline=Timeline(roots)")
+        records = self.timeline.records()
+        if not records:
+            return fused                     # ordinary documents only
+        valid, invalid = valid_paths(records, at)
+        scoped = {r.path: r.scope for r in records}
+        if include_history:
+            # an explicit look at the past: nothing is removed, everything says
+            # what it was at that instant
+            for h in fused:
+                h["validity"] = status_of(records, str(h.get("source", "")), at)
+            return fused
+        kept = [h for h in fused if self._allowed(h, scoped, valid, invalid, scope)]
+        if len(kept) < limit and self.hybrid:
+            kept += self._deeper(limit * 2, scoped, valid, invalid, scope,
+                                 seen={h["id"] for h in fused})
+        by_path = {rec.path: rec for rec in records}
+        for h in kept:
+            path = str(h.get("source", ""))
+            h["validity"] = status_of(records, path, at)
+            rec = by_path.get(path)
+            h["valid_since"] = (rec.effective.date().isoformat()
+                                if rec and rec.effective.year > 1 else None)
+        return kept
+
+    @staticmethod
+    def _allowed(hit: dict, scoped: dict, valid: set[str], invalid: set[str],
+                 scope: str | None) -> bool:
+        path = str(hit.get("source", ""))
+        if path not in scoped:
+            return True                      # an ordinary document
+        if scope and scoped[path] and scoped[path] != scope:
+            return False                     # another project's fact
+        return path not in invalid
+
+    def _deeper(self, wanted: int, scoped: dict, valid: set[str], invalid: set[str],
+                scope: str | None, seen: set[str]) -> list[dict]:
+        """Valid notes further down the keyword ranking than the first fetch."""
+        ids, docs = self.store.all_chunks()
+        ranked = self._bm25_cache.get(self.store.path, ids, docs,
+                                     self.bm25_tokenizer).score(self._last_query)
+        out = []
+        for cid, _score in ranked:
+            if len(out) >= wanted:
+                break
+            if cid in seen:
+                continue
+            seen.add(cid)
+            hit = self.store.get_many([cid])[0]
+            if self._allowed(hit, scoped, valid, invalid, scope):
+                out.append(hit)
+        return out
 
     @staticmethod
     def _rrf_merge(ranked_lists: list[list[dict]], rrf_k: int = 60) -> list[dict]:
@@ -410,26 +496,37 @@ def verify_answer(llm_cfg: dict, question: str, answer_text: str,
 
 
 def answer(llm_cfg: dict, question: str, hits: list[dict],
-           history: list[dict] | None = None) -> str:
+           history: list[dict] | None = None, moment: str | None = None) -> str:
     def _warn(hit: dict) -> str:
         # a superseded note is history, not current practice: say so in the
         # context, or the model will quote last quarter's decision as policy
+        if hit.get("validity") in ("superseded", "expired", "not_yet"):
+            why = {"superseded": "SUPERSEDED — historical, replaced since",
+                   "expired": "EXPIRED — no longer in force",
+                   "not_yet": "NOT YET IN FORCE — takes effect later"}[hit["validity"]]
+            return f"\n[{why}]"
         if not hit.get("superseded_by"):
             return ""
         when = f" (effective {hit['effective']})" if hit.get("effective") else ""
         return (f"\n[SUPERSEDED by {hit['superseded_by']}{when} — historical, "
                 "not current practice]")
 
+    def _since(hit: dict) -> str:
+        return f" | in force since {hit['valid_since']}" if hit.get("valid_since") else ""
+
     context = "\n\n---\n\n".join(
         f"[chunk {i + 1} | source: {h['source']}"
         + (f" | section: {h['section']}" if h.get("section") else "")
-        + f"]{_warn(h)}\n{h['text']}"
+        + _since(h) + f"]{_warn(h)}\n{h['text']}"
         for i, h in enumerate(hits))
     client = OpenAI(base_url=llm_cfg["base_url"], api_key=llm_cfg["api_key"])
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages.extend(history or [])
+    when = (f"\n\nAnswer as of {moment}. Excerpts that were not in force at that "
+            "instant have been left out. Where an excerpt says when it took effect, "
+            "say so." if moment else "")
     messages.append({"role": "user",
-                     "content": f"Excerpts:\n\n{context}\n\n---\n\nQuestion: {question}"})
+                     "content": f"Excerpts:\n\n{context}\n\n---\n\nQuestion: {question}{when}"})
     resp = client.chat.completions.create(
         model=llm_cfg["model"], messages=messages, temperature=0.3)
     return resp.choices[0].message.content or ""
