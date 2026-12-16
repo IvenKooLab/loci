@@ -6,8 +6,8 @@ judgement: file = right source; evidence = file + section + quote
 
 | system | status | file@1 | file@5 | evidence@1 | evidence@5 | MRR | p50 ms | p95 ms |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| loci-vault | ok | 5 | 5 | 5 | 5 | 1.0 | 0.019 | 0.042 |
-| bm25 | ok | 5 | 5 | 5 | 5 | 1.0 | 0.017 | 0.029 |
+| loci-vault | ok | 5 | 5 | 5 | 5 | 1.0 | 0.024 | 0.043 |
+| bm25 | ok | 5 | 5 | 5 | 5 | 1.0 | 0.019 | 0.024 |
 | qmd | unsupported | — | — | — | — | — | — | — |
 
 Unsupported means the package is absent or has no adapter here; it is never scored as zero and never hidden.

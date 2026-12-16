@@ -207,6 +207,7 @@ class Candidate:
     status: str = "pending"        # pending | accepted | rejected | pending_index
     reason: str = ""               # why it is held, or why it was dropped
     note_path: str = ""
+    lineage_linked: bool = False   # replacement link written to frontmatter
     created_at: str = ""
 
     @property
@@ -242,6 +243,9 @@ def _uncertainty(value: str, quote: str) -> str:
     if re.match(r"(not\b|no\b|never\b|n't\b|不|没|别|非|无)", value.strip(), re.I):
         return "the value is a negation; what is affirmed is unclear"
     rest = _NOT_A_QUANTITY.sub(" ", quote)
+    # a month name or a Chinese 月/日 before the number names what is counted
+    rest = re.sub(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2}|"
+                  r"\d{1,2}\s*月\s*\d{1,2}\s*日?", " ", rest, flags=re.I)
     for m in re.finditer(r"\d+", rest):
         # a number is clear when something names what it counts, right after it
         after = rest[m.end():m.end() + 12].lstrip(" :：")
@@ -250,7 +254,8 @@ def _uncertainty(value: str, quote: str) -> str:
     return ""
 
 
-def check(item: dict, messages: dict[str, dict]) -> tuple[Candidate | None, str]:
+def check(item: dict, messages: dict[str, dict],
+          scope: str | None = None) -> tuple[Candidate | None, str]:
     """Turn one model proposal into a candidate, or name why it is refused.
 
     `messages` maps id -> message. Only user messages can be evidence.
@@ -279,11 +284,14 @@ def check(item: dict, messages: dict[str, dict]) -> tuple[Candidate | None, str]
         raw = item.get(date)
         if raw is not None and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(raw)):
             return None, f"{date} is not a plain date"
-    # stable per (message, fact): the same words replayed give the same key,
-    # so the claim below is what makes "decided once" true across processes
+    # Stable per (project, message, fact). The project is part of the event:
+    # two projects can submit the same message id and the same words, and
+    # those are two decisions — without scope in the key the second project's
+    # memory was silently reported as a replay of the first one's.
     event_key = hashlib.sha256(
-        f"{mid}\x00{_fact_key(subject, predicate, value)}".encode()).hexdigest()[:32]
-    cand = Candidate(id=event_key[:12], event_key=event_key, scope=None,
+        f"{scope or ''}\x00{mid}\x00{_fact_key(subject, predicate, value)}"
+        .encode()).hexdigest()[:32]
+    cand = Candidate(id=event_key[:12], event_key=event_key, scope=scope,
                      subject=subject, predicate=predicate, value=value, kind=kind,
                      source_event_id=mid, evidence=quote,
                      observed_at=str(source.get("at", "")),
@@ -482,7 +490,7 @@ class CaptureService:
         proposal = self.proposer(self.cfg.llm, safe)
         report.status = proposal.status
         for item in proposal.candidates:
-            cand, why = check(item, users)
+            cand, why = check(item, users, scope)
             if cand is None:
                 report.dropped[why] = report.dropped.get(why, 0) + 1
                 continue
@@ -550,6 +558,25 @@ class CaptureService:
             cand.reason = f"not indexed: {type(exc).__name__}: {exc}"
         else:
             cand.status, cand.reason = "accepted", ""
+
+        # A correction only takes effect when it is linked to what it
+        # replaces. Without this, accepting two notes for the same property
+        # leaves both standing and search reports a dispute — the note was
+        # written but the decision never actually changed.
+        if cand.note_path and not cand.lineage_linked:
+            # Lineage lives in Markdown frontmatter: it is established as soon
+            # as the note exists, whether or not the embedding index succeeded.
+            # Coupling it to indexing left a written correction as a dispute
+            # on every instance whose embedding endpoint was down.
+            try:
+                from loci.timeline import link_correction
+                others = [str(q) for q in Path(self.cfg.memories["path"]).glob("*.md")
+                          if str(q) != cand.note_path]
+                link_correction(cand.note_path, others)
+                cand.lineage_linked = True
+            except Exception as exc:              # noqa: BLE001 - note is kept
+                cand.reason = (cand.reason + "; " if cand.reason else "") + \
+                    f"not linked: {type(exc).__name__}: {exc}"
         self.store.save(cand)
         self.store.release(cand.event_key)
         return cand.note_path

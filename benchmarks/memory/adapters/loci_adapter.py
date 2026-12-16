@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from loci import config as loci_config  # noqa: E402
 from loci import memories as loci_memories  # noqa: E402
 from loci import supersede as loci_supersede  # noqa: E402
+from loci.bm25 import tokenize as _tokenize  # noqa: E402
 
 _UNIX = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -48,6 +49,7 @@ class Adapter:
         self._evidence: dict[str, str] = {}       # message id -> note path
         self._superseded: set[str] = set()
         self._texts: dict[str, str] = {}      # note path -> text as written
+        self._retriever = None
 
     # ------------------------------------------------------------ ingest
     def ingest(self, messages: list[dict], scope: str | None = None,
@@ -175,52 +177,53 @@ class Adapter:
         raise AttributeError("the harness must not look actions up by scenario id")
 
     # ------------------------------------------------------------- answer
+    def _real_retriever(self):
+        """Build loci's production retriever over the scenario's notes.
+
+        The only substitution is the embedder: deterministic token hashes
+        instead of a paid model, the same stand-in eval_obsidian.py uses.
+        Everything else — chunking, hybrid fusion, the timeline, scope and
+        as-of filtering — is the code a real instance runs.
+        """
+        import hashlib
+        from loci import chunker, loaders
+        from loci.retriever import Retriever
+        from loci.store import Store
+        from loci.timeline import Timeline
+
+        class TokenHashEmbedder:
+            def embed(self, texts, batch=16):
+                vectors = []
+                for text in texts:
+                    vec = [0.0] * 256
+                    for token in set(_tokenize(text)):
+                        i = int(hashlib.sha256(token.encode()).hexdigest(), 16) % 256
+                        vec[i] += 1.0
+                    norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+                    vectors.append([x / norm for x in vec])
+                return vectors
+
+        import math
+        store = Store(str(Path(self.tmp.name) / "index"))
+        embedder = TokenHashEmbedder()
+        for doc in loaders.scan_sources([{"path": str(self.mem_dir)}]):
+            chunks = chunker.split_markdown(doc["content"], 800, 100)
+            if chunks:
+                store.upsert_chunks(chunks, embedder.embed([c["text"] for c in chunks]),
+                                    doc["path"], doc["hash"], doc["tags"],
+                                    doc["links"], doc["mtime"])
+        return Retriever(embedder, store, top_k=5, hybrid=True,
+                         timeline=Timeline([str(self.mem_dir)], tz=timezone.utc),
+                         bm25_tokenizer="cjk_bigram")
+
     def answer(self, text: str, *, scope: str | None = None, as_of: str | None = None):
-        from loci import timeline as tl
-        import re
-        from benchmarks.memory.textmatch import _entities
-
-        # The candidates were written as notes with lineage metadata. The
-        # timeline reads the notes on disk, which is the same authority loci
-        # uses in production — not the adapter's private bookkeeping.
-        # The benchmark's clock is UTC, so a bare date is midnight UTC here —
-        # not midnight in whichever time zone this machine happens to be in.
-        from datetime import timezone
-        records = [r for p in self._notes
-                   if (r := tl.load_record(p, tz=timezone.utc))]
-        if as_of:
-            at = tl.parse_query_instant(as_of)
-            valid, _ = tl.valid_paths(records, at)
-            out = []
-            for path in self._notes:
-                if scope and not _mentions(Path(path).name, scope):
-                    continue
-                if path in valid:
-                    out.append(path)
-            # no valid note at that instant is a real "nothing in force",
-            # never a fall back to whatever the old lineage code would show
-            notes = out
-        else:
-            notes = self._visible(scope)
-
-        # The same wording in two projects is two facts. When a scope is
-        # named, the note recorded for that project is the answer; ranking on
-        # wording alone cannot tell them apart.
-        if scope:
-            scoped = [p for p in notes if f"scope: {scope}" in
-                      Path(p).read_text(encoding="utf-8")]
-            if scoped:
-                notes = scoped
-        hits = _rank(text, notes)
-        facts, context, cites = [], [], []
-        for path in hits[:3]:
-            body = _body(path)
-            context.append(body)
-            for mid, p in self._evidence.items():
-                if p == path:
-                    cites.append(mid)
-        if hits:
-            facts.append(_body(hits[0]))
+        if self._retriever is None:
+            self._retriever = self._real_retriever()
+        hits = self._retriever.search(text, as_of=as_of, scope=scope, k=3)
+        facts = [h["text"] for h in hits[:1]]
+        context = [h["text"] for h in hits[:3]]
+        cites = [mid for h in hits for mid, path in self._evidence.items()
+                 if path == h["source"]]
         return {"facts": facts, "context_facts": context, "citations": cites}
 
     def _visible(self, scope: str | None) -> list[str]:

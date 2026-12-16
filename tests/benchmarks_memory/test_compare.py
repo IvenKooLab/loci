@@ -75,3 +75,34 @@ def test_report_writes_the_file(capsys):
     assert (root / out).is_file()
     (root / out).unlink()
     assert "reproducible benchmark report" in capsys.readouterr().out
+
+
+def test_mem0_is_unsupported_with_the_exact_missing_settings(monkeypatch):
+    from benchmarks.memory.adapters import mem0
+    for name in ("MEM0_LLM_BASE_URL", "MEM0_LLM_API_KEY", "MEM0_LLM_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MEM0_HOME", str(tmp := Path(__file__).parent / ".mem0-test"))
+    ready, why = mem0.preflight()
+    assert not ready and "missing" in why and "MEM0_LLM_API_KEY" in why
+    assert "no extraction is possible" in why
+    import shutil
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_live_reports_unsupported_instead_of_fabricating_a_score(tmp_path, monkeypatch):
+    from benchmarks.memory import __main__ as bm
+    import benchmarks.memory.adapters.mem0 as mem0
+    monkeypatch.setattr(mem0, "preflight",
+                        lambda: (False, "missing MEM0_LLM_API_KEY"))
+    report = bm.run("live", ["mem0"], None, tmp_path)
+    system = report["systems"]["mem0"]
+    assert system["status"] == "unsupported"
+    assert system["reason"] == "missing MEM0_LLM_API_KEY"
+    assert "dev" not in system and "holdout" not in system
+
+
+def test_replay_never_pretends_a_model_extractor_can_consume_supplied_facts(tmp_path):
+    from benchmarks.memory import __main__ as bm
+    report = bm.run("replay", ["mem0"], "dev", tmp_path)
+    assert report["systems"]["mem0"]["status"] == "unsupported"
+    assert "cannot replay" in report["systems"]["mem0"]["reason"]

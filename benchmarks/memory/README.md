@@ -56,6 +56,16 @@ The gold file is read by the scorer only. An adapter that opens it is a bug.
   governance (what is written, refused, superseded, leaked), not how well a
   model notices facts.
 
+## Live systems
+
+`--track live --systems loci,mem0` preflights each system. Mem0 is driven
+through its real Python API; it needs `MEM0_LLM_BASE_URL`, `MEM0_LLM_API_KEY`
+and `MEM0_LLM_MODEL` (and optionally `MEM0_*` embedder settings). Without them
+it reports `unsupported` with the exact names. A system that must extract with
+its own model cannot consume replay's supplied facts, so it is not a replay
+participant — that is stated, not worked around. QMD and Basic Memory have no
+adapter here and are reported as unsupported.
+
 ## Deterministic replay and structured facts
 
 The replay track supplies the extraction result in each scenario's `replay`

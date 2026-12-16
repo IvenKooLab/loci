@@ -199,7 +199,8 @@ class Retriever:
             # an explicit look at the past: nothing is removed, everything says
             # what it was at that instant
             for h in fused:
-                h["validity"] = status_of(records, str(h.get("source", "")), at)
+                h["validity"] = status_of(
+                    records, self._canon(str(h.get("source", ""))), at)
             return fused
         kept = [h for h in fused if self._allowed(h, scoped, valid, invalid, scope)]
         if len(kept) < limit and self.hybrid:
@@ -207,7 +208,7 @@ class Retriever:
                                  seen={h["id"] for h in fused})
         by_path = {rec.path: rec for rec in records}
         for h in kept:
-            path = str(h.get("source", ""))
+            path = self._canon(str(h.get("source", "")))
             h["validity"] = status_of(records, path, at)
             rec = by_path.get(path)
             h["valid_since"] = (rec.effective.date().isoformat()
@@ -215,9 +216,19 @@ class Retriever:
         return kept
 
     @staticmethod
-    def _allowed(hit: dict, scoped: dict, valid: set[str], invalid: set[str],
+    @staticmethod
+    def _canon(path: str) -> str:
+        """Index sources may be resolved (/private/var) while a configured
+        root is written as /var, or vice versa. Compare canonical paths or
+        every note looks 'untracked' and no validity rule is applied."""
+        try:
+            return str(Path(path).resolve())
+        except OSError:
+            return str(path)
+
+    def _allowed(self, hit: dict, scoped: dict, valid: set[str], invalid: set[str],
                  scope: str | None) -> bool:
-        path = str(hit.get("source", ""))
+        path = self._canon(str(hit.get("source", "")))
         if path not in scoped:
             return True                      # an ordinary document
         if scope and scoped[path] and scoped[path] != scope:

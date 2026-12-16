@@ -308,6 +308,22 @@ def load_adapter(name: str):
     return module
 
 
+def preflight(name: str, adapter_mod, track: str) -> tuple[bool, str]:
+    """Ask a system whether it can run here. No result is produced otherwise."""
+    check = getattr(adapter_mod, "preflight", None)
+    if track == "replay":
+        # Replay supplies an extraction result; a system that must extract
+        # with a model cannot consume it and must say so.
+        if getattr(adapter_mod, "needs_live_extraction", False):
+            return False, "cannot replay a model-based extractor"
+    if check is not None:
+        try:
+            return check()
+        except Exception as exc:                        # noqa: BLE001
+            return False, f"preflight failed: {type(exc).__name__}: {exc}"
+    return True, ""
+
+
 def run(track: str, systems: list[str], split: str | None, out: Path,
         families: tuple[str, ...] = FAMILIES, live_cfg: dict | None = None) -> dict:
     scenarios = load(split, families)
@@ -320,6 +336,13 @@ def run(track: str, systems: list[str], split: str | None, out: Path,
             adapter_mod = load_adapter(name)
         except ModuleNotFoundError as exc:
             report["systems"][name] = {"status": "adapter-missing", "error": str(exc)}
+            continue
+        ready, why = preflight(name, adapter_mod, track)
+        if not ready:
+            # A capability the system declares it cannot provide is reported
+            # as unsupported with its reason. No rows, no zero, no guessed
+            # numbers — and no giant block of identical per-query errors.
+            report["systems"][name] = {"status": "unsupported", "reason": why}
             continue
         by_split: dict[str, list] = {"dev": [], "holdout": []}
         predictions: list[dict] = []
@@ -336,6 +359,13 @@ def run(track: str, systems: list[str], split: str | None, out: Path,
                     predictions.append({"scenario": scenario.id, "split": scenario.split,
                                         "family": scenario.family, **asdict(pred),
                                         "scores": asdict(s)})
+            except _unavailable() as exc:
+                pred = Prediction(scenario.id, scenario.family, scenario.split, 0,
+                                  None, None, "unsupported", detail=str(exc))
+                by_split[scenario.split].append((scenario, gold, pred, Scores()))
+                predictions.append({"scenario": scenario.id, "split": scenario.split,
+                                    "family": scenario.family, **asdict(pred),
+                                    "scores": asdict(Scores())})
             except Exception as exc:                  # noqa: BLE001 - reported
                 pred = Prediction(scenario.id, scenario.family, scenario.split, 0,
                                   None, None, "error", detail=f"{type(exc).__name__}: {exc}")
@@ -375,6 +405,17 @@ def _scope_of(scenario: Scenario) -> str | None:
     return scopes.pop() if len(scopes) == 1 else None
 
 
+def _unavailable():
+    """A tuple of the adapter-declared 'capability absent' exception, if any."""
+    try:
+        from benchmarks.memory.adapters.mem0 import Unavailable
+        return (Unavailable,)
+    except Exception:                                   # noqa: BLE001
+        class _NeverThrown(Exception):
+            pass
+        return (_NeverThrown,)
+
+
 def _query(adapter, scenario: Scenario, query: Query, qi: int) -> Prediction:
     pred = Prediction(scenario.id, scenario.family, scenario.split, qi,
                       query.scope, query.as_of, "ok")
@@ -386,7 +427,7 @@ def _query(adapter, scenario: Scenario, query: Query, qi: int) -> Prediction:
         pred.action = ""
     try:
         result = adapter.answer(query.text, scope=query.scope, as_of=query.as_of) or {}
-    except NotImplementedError as exc:
+    except (NotImplementedError,) + _unavailable() as exc:
         pred.status = "unsupported"
         pred.detail = str(exc)
         return pred
@@ -447,7 +488,9 @@ def render_markdown(report: dict) -> str:
              f"- extractor: **{report['extractor']}**", ""]
     for name, s in report["systems"].items():
         if s.get("status") != "ok":
-            lines += [f"## {name}", "", f"not run: {s.get('status')} — {s.get('error', '')}", ""]
+            lines += [f"## {name}", "",
+                      f"not run: {s.get('status')} — "
+                      f"{s.get('reason') or s.get('error', '')}", ""]
             continue
         for split in ("dev", "holdout"):
             d = s[split]
@@ -488,9 +531,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="also store the counts as the baseline later runs are gated against")
     args = ap.parse_args(argv)
     if args.track == "live":
-        print("live track requires model credentials; none configured — skipped "
-              "(no results fabricated).", file=sys.stderr)
-        return 2
+        chosen = [s for s in args.systems.split(",") if s]
+        if not chosen:
+            print("live track needs --systems; nothing was run", file=sys.stderr)
+            return 2
+        print("live track: a system runs only when its own credentials are "
+              "configured; every other system is reported as unsupported.",
+              file=sys.stderr)
     report = run(args.track, [s for s in args.systems.split(",") if s],
                  args.split, ROOT / args.out)
     print(render_markdown(report))

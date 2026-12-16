@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from loci import timeline as tl
+from loci import memories as memories_mod
+from conftest import make_cfg
 from loci.memories import write_memory
 
 UTC = timezone.utc
@@ -235,3 +238,58 @@ def test_a_bare_file_name_links_only_when_it_is_unique(tmp_path):
     assert tl._replacements([target, unique]) == {str(here): str(unique.path)}
     second = rec(str(there), "MySQL")
     assert tl._replacements([target, second, unique]) == {}      # ambiguous: no guess
+
+
+# -------------------------------------------- real accept() write path
+def test_accepting_a_typed_correction_links_it_without_an_embedding_endpoint(tmp_path, monkeypatch):
+    """Reported independently: two notes were both accepted, yet search still
+    reported a dispute. Linking was wired only in tests, and was also coupled
+    to indexing success — an embedding outage left a written decision inert."""
+    from loci import capture as cap
+    from loci.capture import CaptureService, Proposal
+    from datetime import datetime, timezone
+    mem = tmp_path / "memories"
+    mem.mkdir()
+    cfg = make_cfg(tmp_path, [{"path": str(tmp_path / "sources")}])
+    (tmp_path / "sources").mkdir()
+    cfg.memories["path"] = str(mem)
+    cfg.capture = {"mode": "review"}
+    monkeypatch.setattr(memories_mod, "index_memory_file",
+                        lambda c, p: (_ for _ in ()).throw(
+                            RuntimeError("embedding endpoint down")))
+
+    def proposer(llm, msgs):
+        m = msgs[-1]
+        value = "SQLite" if "SQLite" in m["text"] else "PostgreSQL"
+        item = {"subject": "Aurora", "predicate": "database", "value": value,
+                "kind": "decision", "evidence": {"message_id": m["id"],
+                                                  "quote": m["text"]}}
+        if value == "SQLite":
+            item["effective"] = "2026-04-01"
+        return Proposal("ok", [item])
+
+    svc = CaptureService(cfg, proposer=proposer)
+    made = []
+    for mid, text in [("m1", "Aurora uses PostgreSQL"),
+                      ("m2", "Aurora changes database to SQLite from April 1")]:
+        rep = svc.submit([{"id": mid, "role": "user",
+                           "at": "2026-03-10T10:00:00+00:00", "text": text}],
+                         source="chat")
+        assert rep.held
+        made.append(svc.accept(rep.held[0]))
+
+    # the note exists, even though indexing failed
+    assert all(Path(p).is_file() for p in made)
+    records = [tl.load_record(p, tz=timezone.utc) for p in made]
+    assert records[1].supersedes                       # link was written
+    result = tl.resolve(records, records[0].key, datetime(2026, 6, 1, tzinfo=timezone.utc))
+    assert result["state"] == "in_force" and result["values"] == ["SQLite"]
+    # the old value is still answerable for a past question
+    assert tl.resolve(records, records[0].key,
+                      datetime(2026, 3, 15, tzinfo=timezone.utc))["values"] == ["PostgreSQL"]
+
+
+def test_a_date_is_not_an_unclear_number(tmp_path):
+    from loci.capture import _uncertainty
+    assert _uncertainty("SQLite", "Aurora changes database to SQLite from April 1") == ""
+    assert _uncertainty("1", "count is 1")  # a bare number is still unclear

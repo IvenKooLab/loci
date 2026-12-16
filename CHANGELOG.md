@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Fixed three independently reported gaps.** Two projects submitting the
+  same message id and words now produce two memories: the event key includes
+  the project. Accepting a correction now writes its `supersedes` link at
+  write time, independently of embedding-index success, so a written decision
+  no longer stays `disputed` when the index is down. Timeline and index paths
+  are canonicalised together, so a symlinked root no longer makes every note
+  look untracked and disables validity filtering.
+- The replay adapter now uses loci's production retriever instead of a
+  benchmark-only ranking. Live systems are preflighted individually: mem0 is
+  driven through its real API and reports the exact missing credentials rather
+  than a fabricated score.
 - **Public reproducible comparison** (`python -m benchmarks.report`): formats
   only figures written by the replay and retrieval runs; it recomputes and
   invents nothing. QMD and Mem0 are listed as unsupported when the packages

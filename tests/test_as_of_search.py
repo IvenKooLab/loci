@@ -131,3 +131,29 @@ def test_a_retriever_without_notes_cannot_answer_as_of(tmp_path):
     r = Retriever(FakeEmbedder(), Store(str(tmp_path / "db")), 5)
     with pytest.raises(ValueError, match="timeline"):
         r.search("x", as_of="2026-01-01")
+
+
+def test_a_symlinked_root_does_not_make_every_note_look_untracked(index):
+    """On macOS /var -> /private/var. An index resolves paths while a Timeline
+    may hold the unresolved path; comparing them as strings disabled every
+    validity rule and returned not-yet/expired facts as current."""
+    cfg, r, src, mem, add = index
+    note(src, "db.md", "Aurora 用 PostgreSQL", scope="Aurora", subject="Aurora",
+         predicate="database", value="PostgreSQL")
+    note(src, "db2.md", "从 4 月 1 日起 Aurora 改用 SQLite", scope="Aurora",
+         subject="Aurora", predicate="database", value="SQLite", effective="2026-04-01")
+    link = tmp_link = cfg.store["path"]
+    r = add(None)
+    alias = Path(str(src) + "-alias")
+    try:
+        alias.symlink_to(src, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    from loci.timeline import Timeline
+    from datetime import timezone
+    recs = Timeline([str(alias)], tz=timezone.utc).records()
+    path = r._canon(str(src / "db.md"))
+    assert any(rec.path == path for rec in recs)
+    hits = r.search("Aurora 的数据库", k=1, as_of="2026-03-15T00:00:00+00:00",
+                    scope="Aurora")
+    assert hits and hits[0]["validity"] == "valid" and "PostgreSQL" in hits[0]["text"]

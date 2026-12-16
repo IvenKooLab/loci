@@ -491,3 +491,42 @@ def test_a_crash_inside_capture_does_not_end_the_chat(cfg, monkeypatch, capsys):
                         lambda self, msgs, **k: (_ for _ in ()).throw(RuntimeError("x")))
     cli.cmd_chat(cfg)
     assert "not captured" in capsys.readouterr().out
+
+
+# ------------------------------------------------- independent verification
+def test_two_projects_with_the_same_message_id_are_two_memories(cfg):
+    """Reported independently: project B's identical message was dropped as a
+    replay of project A's, because the event key omitted the project."""
+    def proposer(llm, msgs):
+        quote = next(m["text"] for m in msgs if m["role"] == "user")
+        return proposal(item("m1", quote, value="PostgreSQL", subject="service",
+                             predicate="database"))
+    svc = service(cfg, proposer)
+    msg = [user("m1", "service uses PostgreSQL")]
+    cfg.capture["mode"] = "auto"
+    a = svc.submit(msg, scope="Aurora", source="chat")
+    b = svc.submit(msg, scope="Borealis", source="chat")
+    assert len(a.written) == 1 and len(b.written) == 1
+    assert b.replayed == 0 and b.duplicates == 0
+    scopes = {svc.store.get(c["id"]).scope for c in a.candidates + b.candidates}
+    assert scopes == {"Aurora", "Borealis"}
+    import re
+    fronts = [Path(p).read_text(encoding="utf-8").split("---")[1] for p in a.written + b.written]
+    assert any("scope: Aurora" in f for f in fronts)
+    assert any("scope: Borealis" in f for f in fronts)
+
+
+def test_replaying_one_project_does_not_block_the_other(cfg):
+    """A rejected decision in A is not a decision in B — B must still be
+    allowed to make up its own mind about the same message."""
+    def proposer(llm, msgs):
+        quote = next(m["text"] for m in msgs if m["role"] == "user")
+        return proposal(item("m1", quote, value="PostgreSQL", subject="service",
+                             predicate="database"))
+    svc = service(cfg, proposer)
+    msg = [user("m1", "service uses PostgreSQL")]
+    cfg.capture["mode"] = "review"
+    a = svc.submit(msg, scope="Aurora", source="chat")
+    assert svc.reject(a.held[0])
+    b = svc.submit(msg, scope="Borealis", source="chat")
+    assert b.held and b.replayed == 0

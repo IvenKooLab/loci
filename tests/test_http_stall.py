@@ -9,7 +9,7 @@ Sixteen of them and the whole server answered 503 until it was restarted.
 """
 from __future__ import annotations
 
-import select
+import selectors
 import socket
 import sys
 import threading
@@ -100,8 +100,12 @@ def one_slot_server(tmp_path, monkeypatch):
 
 
 def _wait_readable(sock: socket.socket, seconds: float) -> bool:
-    readable, _, _ = select.select([sock], [], [], seconds)
-    return bool(readable)
+    # select.select() raises when the fd number exceeds FD_SETSIZE (1024),
+    # which a long test session reaches. poll/kqueue do not have that limit.
+    with selectors.DefaultSelector() as sel:
+        sel.register(sock, selectors.EVENT_READ)
+        ready = sel.select(seconds)
+    return bool(ready)
 
 
 def test_the_shipped_handler_has_a_socket_timeout(tmp_path, monkeypatch):

@@ -47,8 +47,13 @@ LIFECYCLE_KEYS = ("scope", "subject", "predicate", "value", "effective", "expire
                   "override", "supersedes", "superseded_by", "cardinality")
 # "we switched", in the words people actually use to say it
 CORRECTION = re.compile(
-    r"\b(correction|actually|scratch that|no longer|switch(ed|ing)? to|"
-    r"change(d)? to|moves? to|replaces?|is now|from now on)\b|"
+    # "changes database to SQLite" and "switches the service to Redis" say the
+    # same thing as "changed to" — the object sits between the verb and `to`.
+    r"\b(correction|actually|scratch that|no longer|"
+    r"switch(?:es|ed|ing)?(?:\s+\w+){0,3}\s+to\b|"
+    r"chang(?:e|es|ed|ing)(?:\s+\w+){0,3}\s+to\b|"
+    r"mov(?:e|es|ed|ing)(?:\s+\w+){0,3}\s+to\b|"
+    r"replaces?|is now|from now on)\b|"
     r"(改为|改用|换成|替换|不再|不用.{0,8}了|现在起|从现在起|起改|调整为)")
 
 
@@ -156,7 +161,7 @@ def load_record(path: Path, tz=None) -> Record | None:
     Such a note is an ordinary document and keeps the retrieval semantics it
     always had.
     """
-    path = Path(path)
+    path = Path(path).resolve()
     meta = _meta(path)
     if not any(k in meta for k in LIFECYCLE_KEYS):
         return None
