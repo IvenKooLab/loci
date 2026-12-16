@@ -4,7 +4,12 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
+# `pytest -q` (the script CI uses) does not put the checkout root on sys.path
+# the way `python -m pytest` does. Both the installed `src` package and the
+# in-tree `benchmarks` package need to be importable in either mode.
+for _path in (str(ROOT), str(ROOT / "src")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 from loci import chunker, config  # noqa: E402
 from loci.bm25 import tokenize  # noqa: E402
