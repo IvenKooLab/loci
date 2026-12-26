@@ -146,6 +146,10 @@ def unquote(value: str) -> str:
     eaten) and `"mismatched'` passed as a quoted value."""
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        # Undo the escapes emitted by frontmatter_scalar. Leave literal
+        # backslashes in hand-written paths (e.g. C:\notes) alone.
+        if value[0] == '"':
+            return re.sub(r'\\(["\\])', r'\1', value[1:-1])
         return value[1:-1]
     return value
 

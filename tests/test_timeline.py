@@ -107,6 +107,19 @@ def test_an_explicit_correction_settles_it():
     assert tl.disputes([a, b], MAY) == []
 
 
+@pytest.mark.parametrize("target", [r"C:\notes\db.md", "C:/notes/db.md", "notes/db.md", "db.md"])
+def test_replacements_keep_the_original_windows_path(target):
+    old = rec(r"C:\notes\db.md", "PostgreSQL")
+    new = rec(r"C:\notes\new.md", "SQLite", supersedes=target)
+    assert tl.valid_paths([old, new], MAY) == ({new.path}, {old.path})
+
+
+def test_written_windows_link_round_trips_on_every_platform(tmp_path):
+    old = r"C:\notes\team\db.md"
+    new = note(tmp_path, "new", "Correction", supersedes=old)
+    assert tl.load_record(new).supersedes == old
+
+
 def test_a_ring_of_replacements_settles_nothing():
     a, b = rec("a.md", "PostgreSQL", supersedes="b.md"), rec("b.md", "MySQL", supersedes="a.md")
     assert tl.resolve([a, b], KEY, MAY)["state"] == "disputed"
@@ -192,6 +205,19 @@ def test_the_timeline_rereads_after_an_edit_and_a_new_note(tmp_path):
     note(tmp_path, "b", "y", subject="Aurora", predicate="database", value="SQLite",
          effective="2026-04-01")
     assert len(tl_.records()) == 2
+
+
+def test_swapping_notes_invalidates_the_cached_paths(tmp_path):
+    a = tmp_path / "a.md"
+    b = tmp_path / "b.md"
+    a.write_text("---\nscope: Aurora\n---\n", encoding="utf-8")
+    b.write_text("---\nscope: Borealis\n---\n", encoding="utf-8")
+    timeline = tl.Timeline([tmp_path])
+    assert {r.path: r.scope for r in timeline.records()}[str(a.resolve())] == "Aurora"
+    parked = a.rename(tmp_path / "swap.tmp")
+    b.rename(a)
+    parked.rename(b)
+    assert {r.path: r.scope for r in timeline.records()}[str(a.resolve())] == "Borealis"
 
 
 # ------------------------------------------------------------ linking

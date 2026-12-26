@@ -146,7 +146,8 @@ def notes_under(root: Path) -> list[Path]:
 
 def _meta(path: Path) -> dict:
     try:
-        head = path.read_bytes()[:6000].decode("utf-8-sig", errors="ignore")
+        with path.open("rb") as stream:
+            head = stream.read(6000).decode("utf-8-sig", errors="ignore")
     except OSError:
         return {}
     if not head.startswith("---"):
@@ -204,10 +205,10 @@ class Timeline:
                 files.append(path)
                 try:
                     st = path.stat()
-                    stamp.append((st.st_mtime_ns, st.st_size))
+                    stamp.append((str(path), st.st_mtime_ns, st.st_size))
                 except OSError:
-                    stamp.append((0, 0))
-        key = (tuple(sorted(str(p) for p in files)), tuple(sorted(stamp)))
+                    stamp.append((str(path), 0, 0))
+        key = tuple(sorted(stamp))
         if key != self._key:
             self._records = [r for r in (load_record(p, self.tz) for p in files) if r]
             self._key = key
@@ -222,10 +223,11 @@ def _replacements(records: list[Record]) -> dict[str, str]:
     is unique among the records. An ambiguous or missing target is not a
     link: guessing one would silently retire the wrong note.
     """
-    paths = {r.path.replace("\\", "/") for r in records}
+    # Match either separator, but keep the original path as the record key.
+    paths = {r.path: r.path.replace("\\", "/") for r in records}
     by_name: dict[str, list[str]] = {}
-    for r in records:
-        by_name.setdefault(Path(r.path).name, []).append(r.path)
+    for original, normalized in paths.items():
+        by_name.setdefault(normalized.rsplit("/", 1)[-1], []).append(original)
     out: dict[str, str] = {}
     for r in records:
         target = r.supersedes.replace("\\", "/")
@@ -234,10 +236,10 @@ def _replacements(records: list[Record]) -> dict[str, str]:
         # exact path, then a path ending in the given one, then a bare file
         # name — and each only when it picks exactly one note. Two directories
         # can hold `policy.md`; taking the first would retire the wrong note.
-        hits = [p for p in paths if p == target] or \
-               [p for p in paths if p.endswith("/" + target)]
-        if not hits and len(by_name.get(Path(target).name, [])) == 1:
-            hits = by_name[Path(target).name]
+        hits = [p for p, name in paths.items() if name == target] or \
+               [p for p, name in paths.items() if name.endswith("/" + target)]
+        if not hits:
+            hits = by_name.get(target.rsplit("/", 1)[-1], [])
         hit = hits[0] if len(hits) == 1 else None
         if hit is not None and hit != r.path:
             out.setdefault(hit, r.path)
@@ -322,14 +324,19 @@ def valid_paths(records: list[Record], at: datetime) -> tuple[set[str], set[str]
 def status_of(records: list[Record], path: str, at: datetime) -> str:
     """valid | expired | not_yet | superseded | untracked."""
     rec = next((r for r in records if r.path == path), None)
+    valid, _ = valid_paths(records, at)
+    return record_status(rec, at, valid)
+
+
+def record_status(rec: Record | None, at: datetime, valid: set[str]) -> str:
+    """Label a hit using the paths already resolved for this query."""
     if rec is None:
         return "untracked"
     if at < rec.effective:
         return "not_yet"
     if rec.expires_at and at >= rec.expires_at:
         return "expired"
-    valid, _ = valid_paths(records, at)
-    return "valid" if path in valid else "superseded"
+    return "valid" if rec.path in valid else "superseded"
 
 
 def disputes(records: list[Record], at: datetime | None = None) -> list[dict]:

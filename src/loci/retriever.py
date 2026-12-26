@@ -69,7 +69,6 @@ class Retriever:
         # lifecycle: which notes are in force, replaced, expired or out of scope.
         # None keeps the behaviour before this existed.
         self.timeline = timeline
-        self._last_query = ""
         if feedback_path and Path(feedback_path).exists():
             import json as _json
             for line in Path(feedback_path).read_text(encoding="utf-8").splitlines():
@@ -118,9 +117,11 @@ class Retriever:
                include_history: bool = False) -> list[dict]:
         limit = max(k if k is not None else self.top_k, 0)
         at = self._instant(as_of)
-        scope = scope if scope is not None else None
-        timed = (self.timeline is not None and bool(self.timeline.records())) \
-            or as_of is not None or scope is not None
+        if self.timeline is None and (as_of is not None or scope is not None):
+            raise ValueError("an as-of or scoped search needs the instance's notes: "
+                             "construct Retriever with timeline=Timeline(roots)")
+        records = self.timeline.records() if self.timeline is not None else []
+        timed = bool(records) or as_of is not None or scope is not None
         filtered = bool(tag or path_contains or since or exact or rerank) or timed
         # over-fetch so fusion and filtering still leave `limit` results —
         # and so a bad-rated chunk can be demoted out of them
@@ -132,30 +133,47 @@ class Retriever:
             queries = expand_queries(self.llm_cfg, query) or [query]
         # multi-query: retrieve per variant, RRF-fuse across all result lists
         all_ranks: list[list[dict]] = []
-        self._last_query = query
-        for q in queries:
+        fallback_ids: list[str] = []
+        for i, q in enumerate(queries):
             vec = self.embedder.embed([q])[0]
-            fh = max(fetch, 1) if len(queries) > 1 else fetch
-            vh = self.store.query(vec, fh)
-            all_ranks.append(self._fuse(vh, q, fh))
+            vh = self.store.query(vec, fetch)
+            all_ranks.append(self._fuse(vh, q, fetch,
+                                        fallback_ids if records and i == 0 else None))
         fused = self._rrf_merge(all_ranks)
-        if tag:
-            t = tag.lower()
-            # exact tag match against the comma-joined list — substring would
-            # let `--tag rag` hit "storage"
-            fused = [h for h in fused
-                     if t in [x.strip().lower() for x in h["tags"].split(",") if x.strip()]]
-        if path_contains:
-            # normalize separators so `--in docs/en` works on Windows paths too
-            p = path_contains.lower().replace("\\", "/")
-            fused = [h for h in fused if p in h["source"].lower().replace("\\", "/")]
-        if since:
-            fused = [h for h in fused if h.get("mtime", 0.0) >= since]
-        if exact:
-            e = exact.lower()
-            fused = [h for h in fused if e in h["text"].lower()]
-        if timed:
-            fused = self._in_force(fused, at, scope, limit, include_history)
+        # Every candidate, including keyword backfill, must pass the same
+        # filters. History relaxes validity only, never the project scope.
+        from .timeline import record_status, valid_paths
+        by_path = {r.path: r for r in records}
+        valid, _ = valid_paths(records, at)
+        tag = tag.lower() if tag else None
+        path_contains = path_contains.lower().replace("\\", "/") if path_contains else None
+        exact = exact.lower() if exact else None
+
+        def matches(hit: dict) -> bool:
+            if tag and not any(tag == t.strip().lower() for t in hit["tags"].split(",")):
+                return False
+            if path_contains and path_contains not in hit["source"].lower().replace("\\", "/"):
+                return False
+            if since and hit.get("mtime", 0.0) < since:
+                return False
+            if exact and exact not in hit["text"].lower():
+                return False
+            if records:
+                rec = by_path.get(self._canon(str(hit.get("source", ""))))
+                if rec and scope and rec.scope and rec.scope != scope:
+                    return False
+                if rec and not include_history and rec.path not in valid:
+                    return False
+                hit["validity"] = record_status(rec, at, valid)
+                if not include_history:
+                    hit["valid_since"] = (rec.effective.date().isoformat()
+                                          if rec and rec.effective.year > 1 else None)
+            return True
+
+        kept = [h for h in fused if matches(h)]
+        if fallback_ids and len(kept) < limit:
+            kept += self._deeper(fallback_ids, limit * 2, matches, seen={h["id"] for h in fused})
+        fused = kept
         use_rerank = self.rerank if rerank is None else rerank
         if use_rerank:
             provider = rerank_with or self.rerank_provider
@@ -176,46 +194,6 @@ class Retriever:
         from .timeline import parse_query_instant
         return parse_query_instant(as_of)
 
-    def _in_force(self, fused: list[dict], at, scope: str | None, limit: int,
-                  include_history: bool = False) -> list[dict]:
-        """Keep only what is true at `at` for `scope`, before anything is cut.
-
-        Filtering after top-k is the classic failure: when the replaced value
-        is the closer match and k=1, that one result is dropped and the caller
-        sees nothing. So this runs on the over-fetched list, and when removing
-        the stale notes leaves too little, it looks further down the keyword
-        ranking for notes that are still valid.
-        """
-        from .timeline import status_of, valid_paths
-        if self.timeline is None:
-            raise ValueError("an as-of or scoped search needs the instance's notes: "
-                             "construct Retriever with timeline=Timeline(roots)")
-        records = self.timeline.records()
-        if not records:
-            return fused                     # ordinary documents only
-        valid, invalid = valid_paths(records, at)
-        scoped = {r.path: r.scope for r in records}
-        if include_history:
-            # an explicit look at the past: nothing is removed, everything says
-            # what it was at that instant
-            for h in fused:
-                h["validity"] = status_of(
-                    records, self._canon(str(h.get("source", ""))), at)
-            return fused
-        kept = [h for h in fused if self._allowed(h, scoped, valid, invalid, scope)]
-        if len(kept) < limit and self.hybrid:
-            kept += self._deeper(limit * 2, scoped, valid, invalid, scope,
-                                 seen={h["id"] for h in fused})
-        by_path = {rec.path: rec for rec in records}
-        for h in kept:
-            path = self._canon(str(h.get("source", "")))
-            h["validity"] = status_of(records, path, at)
-            rec = by_path.get(path)
-            h["valid_since"] = (rec.effective.date().isoformat()
-                                if rec and rec.effective.year > 1 else None)
-        return kept
-
-    @staticmethod
     @staticmethod
     def _canon(path: str) -> str:
         """Index sources may be resolved (/private/var) while a configured
@@ -226,31 +204,20 @@ class Retriever:
         except OSError:
             return str(path)
 
-    def _allowed(self, hit: dict, scoped: dict, valid: set[str], invalid: set[str],
-                 scope: str | None) -> bool:
-        path = self._canon(str(hit.get("source", "")))
-        if path not in scoped:
-            return True                      # an ordinary document
-        if scope and scoped[path] and scoped[path] != scope:
-            return False                     # another project's fact
-        return path not in invalid
-
-    def _deeper(self, wanted: int, scoped: dict, valid: set[str], invalid: set[str],
-                scope: str | None, seen: set[str]) -> list[dict]:
-        """Valid notes further down the keyword ranking than the first fetch."""
-        ids, docs = self.store.all_chunks()
-        ranked = self._bm25_cache.get(self.store.path, ids, docs,
-                                     self.bm25_tokenizer).score(self._last_query)
+    def _deeper(self, ranked: list[str], wanted: int, matches, seen: set[str]) -> list[dict]:
+        """Backfill from the same query when the closest notes were filtered out."""
         out = []
-        for cid, _score in ranked:
-            if len(out) >= wanted:
-                break
-            if cid in seen:
+        # The store can return chunks out of order or omit a concurrent deletion.
+        for pos in range(0, len(ranked), 64):
+            batch = [cid for cid in ranked[pos:pos + 64] if cid not in seen]
+            if not batch:
                 continue
-            seen.add(cid)
-            hit = self.store.get_many([cid])[0]
-            if self._allowed(hit, scoped, valid, invalid, scope):
-                out.append(hit)
+            hits = {h["id"]: h for h in self.store.get_many(batch)}
+            for cid in batch:
+                if cid in hits and matches(hits[cid]):
+                    out.append(hits[cid])
+                    if len(out) >= wanted:
+                        return out
         return out
 
     @staticmethod
@@ -264,7 +231,8 @@ class Retriever:
         ordered = sorted(scores.items(), key=lambda kv: -kv[1])
         return [by_id[cid] for cid, _ in ordered]
 
-    def _fuse(self, vhits: list[dict], query: str, fetch: int) -> list[dict]:
+    def _fuse(self, vhits: list[dict], query: str, fetch: int,
+              fallback_ids: list[str] | None = None) -> list[dict]:
         if not self.hybrid:
             return vhits
         ids, docs = self.store.all_chunks()
@@ -273,11 +241,15 @@ class Retriever:
         # building BM25 is O(corpus) — 290 ms at 10k chunks — so hold it while
         # the store is unchanged instead of paying that on every query
         ranked = self._bm25_cache.get(self.store.path, ids, docs,
-                                      self.bm25_tokenizer).score(query)[:fetch]
+                                      self.bm25_tokenizer).score(query)
+        if fallback_ids is not None:
+            # Reuse this query's ranking instead of reading and scoring the
+            # entire corpus a second time after lifecycle filtering.
+            fallback_ids.extend(cid for cid, _ in ranked)
         scores: dict[str, float] = {}
         for r, h in enumerate(vhits):
             scores[h["id"]] = scores.get(h["id"], 0.0) + 1.0 / (self.rrf_k + r + 1)
-        for r, (cid, _) in enumerate(ranked):
+        for r, (cid, _) in enumerate(ranked[:fetch]):
             scores[cid] = scores.get(cid, 0.0) + 1.0 / (self.rrf_k + r + 1)
         by_id = {h["id"]: h for h in vhits}
         # Identifier-shaped queries get an exact-literal channel (Dan Kornas'

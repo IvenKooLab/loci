@@ -96,6 +96,50 @@ def test_a_temporary_override_applies_only_while_it_lasts(index):
     assert "PostgreSQL" in top(r, "Aurora 的数据库", as_of="2026-05-15T00:00:00+00:00")
 
 
+def test_history_includes_expired_notes_only_in_the_requested_project(index):
+    _, _, src, _, add = index
+    old = note(src, "old.md", "database rule", scope="Aurora", expires_at="2025-01-01")
+    note(src, "other.md", "database rule", scope="Borealis")
+    hits = add(None).search("database", scope="Aurora", as_of="2026-05-01",
+                            include_history=True)
+    assert [(h["source"], h["validity"]) for h in hits] == [(old, "expired")]
+
+
+def test_backfill_respects_all_search_filters(index):
+    _, _, src, _, add = index
+    note(src, "aurora.md", "database rule", scope="Aurora", tags="[storage]")
+    r = add(None)
+    for filters in ({"tag": "rag"}, {"path_contains": "not-here"},
+                    {"exact": "missing"}, {"since": 10**12}):
+        assert r.search("database", k=1, scope="Aurora", **filters) == []
+
+
+def test_backfill_reuses_one_ranking_and_keeps_its_order(index, monkeypatch):
+    _, r, src, _, _ = index
+    path = note(src, "rule.md", "database", scope="Aurora")
+    ids = [str(i) for i in range(8)]
+    reads, batches = [], []
+
+    def all_chunks():
+        reads.append(True)
+        return ids, ["database"] * len(ids)
+
+    def get_many(batch):
+        batches.append(batch)
+        # The store returned hits out of order and chunk 5 disappeared.
+        return [dict(id=i, source=path, text="database",
+                     tags="storage" if int(i) >= 5 else "other")
+                for i in reversed(batch) if i != "5"]
+
+    monkeypatch.setattr(r.store, "query", lambda *args: [])
+    monkeypatch.setattr(r.store, "all_chunks", all_chunks)
+    monkeypatch.setattr(r.store, "get_many", get_many)
+    hits = r.search("database", k=1, tag="storage", scope="Aurora")
+    assert [h["id"] for h in hits] == ["6"]
+    assert len(reads) == 1
+    assert batches == [ids[:4], ids[4:]]
+
+
 def test_an_ordinary_document_is_untouched_by_all_of_this(index):
     cfg, r, src, mem, add = index
     note(src, "plain.md", "普通文档没有有效期字段")
