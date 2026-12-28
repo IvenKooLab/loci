@@ -31,6 +31,16 @@ def declared_version() -> str:
     return re.search(r'^version = "([^"]+)"', text, re.M).group(1)
 
 
+def test_registry_manifest_points_to_one_published_package():
+    # The development version can be newer than the wheel available on PyPI.
+    manifest = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+    package, = manifest["packages"]
+    assert package["registryType"] == "pypi"
+    assert package["identifier"] == "loci-rag"
+    assert package["version"] == manifest["version"]
+    assert f'mcp-name: {manifest["name"]}' in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
 def test_version_is_a_real_string():
     assert isinstance(loci.__version__, str)
     assert loci.__version__.strip()

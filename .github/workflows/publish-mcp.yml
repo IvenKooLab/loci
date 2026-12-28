@@ -1,0 +1,69 @@
+name: Publish MCP Registry metadata
+
+on:
+  push:
+    branches: [main]
+    paths: [server.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'IvenKooLab/loci' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.1
+      REGISTRY_URL: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.IvenKooLab%2Floci/versions
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # The checkout may already be ahead of the latest installable wheel.
+      - name: Check the published PyPI release and registry version
+        id: check
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' server.json)
+          jq -e --arg v "$version" '
+            .name == "io.github.IvenKooLab/loci" and
+            .packages[0].identifier == "loci-rag" and .packages[0].version == $v
+          ' server.json
+          curl -fsSL --retry 3 https://pypi.org/pypi/loci-rag/json |
+            jq -e --arg v "$version" '
+              .info.version == $v and
+              (.info.description | contains("mcp-name: io.github.IvenKooLab/loci")) and
+              any(.urls[]; .packagetype == "bdist_wheel" and .yanked == false)
+            '
+          current=$(curl -fsSL --retry 3 "$REGISTRY_URL/latest" | jq -er '.server.version')
+          if [[ "$current" != "$version" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install cosign
+        if: steps.check.outputs.publish == 'true'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Verify publisher and publish the manifest using GitHub OIDC
+        if: steps.check.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          curl -fsSL --retry 3 -O "$base/$archive"
+          curl -fsSL --retry 3 -O "$base/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$archive"
+          tar xzf "$archive" mcp-publisher
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
