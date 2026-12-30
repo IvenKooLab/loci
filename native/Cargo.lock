@@ -1926,7 +1926,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "loci-cli"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "loci-core"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "reqwest 0.12.28",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "loci-desktop"
-version = "0.1.0"
+version = "0.12.0"
 dependencies = [
  "loci-cli",
  "loci-core",

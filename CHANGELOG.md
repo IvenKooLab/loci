@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.12.0 — 2026-12-30
+
+The desktop and web consoles now share three workspaces. Save a project decision, turn a clipping into an article draft, or build a study plan from reading notes. Each saved entry is a Markdown file you can find again and cite. This release also fixes project filtering in historical search and moves macOS notes outside the application bundle.
+
+### Added
+
+- **Developer workspace.** Keep project decisions and coding assistant notes together. Fetch recent activity from a public GitHub repository on demand and choose what to save.
+- **Creator workspace.** Paste source material or import a local RSS or Atom file. Rate topics on five weighted criteria and organize excerpts into a Markdown draft offline. On a model-enabled service, editors can explicitly send the title and notes for drafting and review the result before replacing the text.
+- **Personal workspace.** Save reading highlights and long-term memories. Turn a list of topics into a dated study checklist.
+- **Search and citations.** Press `⌘ K` or `Ctrl K` to search. Select a passage to see its source and copy the citation. All nine views share light and dark themes. The graph shows note and link counts and offers a layout reset.
+- **Downloads.** The Apple silicon desktop app opens an offline demo library and is not notarized by Apple. The native CLI archive includes `loci` and `loci-mcp`. The Python wheel requires Python 3.11 or newer.
+
+### Fixed
+
+- **Back up before upgrading on macOS.** If your old app contains `Contents/MacOS/loci-demo-notes`, back up that folder before replacing the app. The new location is `~/Library/Application Support/io.github.IvenKooLab.loci/loci-demo-notes`. First launch copies a legacy folder only if it is still beside the running executable and the destination does not exist. Existing libraries are never merged automatically.
+- Historical and fallback search results now respect project and other filters. Correction links survive Windows path separators.
+- Graph labels avoid collisions. Long search paths fit narrow windows, and local activity records use a local identity label.
+
 ## v0.11.0 — 2026-12-16
 
 The first release of trusted memory: a model may propose a fact, but the user's
