@@ -11,7 +11,12 @@ whether the page it loads would also work in a browser.
 - starts the console server (offline demo corpus on first run)
 - picks a free port itself, so two instances never collide
 - native window 1180×780 (min 860×560), titled "loci"
-- keeps the corpus beside the executable; where that cannot be written — an
+- on macOS stores the library in Application Support under the app identifier
+  in `loci-demo-notes`. On first launch with no existing destination, copies
+  the legacy folder beside the executable if present. Back up the old
+  `Contents/MacOS/loci-demo-notes` before replacing any older app bundle.
+  Existing libraries are never merged automatically.
+- on other systems keeps the corpus beside the executable; where that cannot be written — an
   installer's Program Files, a mounted AppImage, a `.dmg` — in the
   application's own data directory instead
 

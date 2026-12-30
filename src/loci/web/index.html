@@ -22,13 +22,19 @@
         <path d="M12 12 8.2 8.2M12 12l3.8-3.8M12 12l-3.8 3.8M12 12l3.8 3.8" stroke="#fff" stroke-width="1.1" opacity=".85"/>
       </svg>
     </span>
-    <span class="logo">loci <em>console</em></span>
+    <span class="logo">loci</span>
   </div>
   <nav>
-    <button data-tab="board" class="on" data-i18n="navBoard">
+    <span class="nav-group" data-i18n="deskGroup">Home</span>
+    <button data-tab="studio" class="on" data-i18n="navStudio">
+      <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 10 12 3l9 7v10H3zM9 20v-7h6v7"/></svg>
+      <span class="nav-label">Workspace</span>
+    </button>
+    <button data-tab="board" data-i18n="navBoard">
       <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7.5" height="9" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="1.8"/><rect x="13.5" y="12" width="7.5" height="9" rx="1.8"/><rect x="3" y="15.5" width="7.5" height="5.5" rx="1.8"/></svg>
       <span class="nav-label">Dashboard</span>
     </button>
+    <span class="nav-group" data-i18n="libraryGroup">Library</span>
     <button data-tab="graph" data-i18n="navGraph">
       <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="5.5" cy="6" r="2.2"/><circle cx="18.5" cy="5" r="2.2"/><circle cx="16" cy="18" r="2.2"/><circle cx="6" cy="17.5" r="2.2"/><circle cx="12" cy="11.5" r="2.6"/><path d="M7.5 7.2 10 9.8M16.6 6.7l-2.7 3M14.4 16.6l-1.4-2.8M7.9 16.1l2.4-2.6"/></svg>
       <span class="nav-label">Graph</span>
@@ -45,6 +51,7 @@
       <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 7.2c0-1 .8-1.8 1.8-1.8h3.6c.5 0 1 .2 1.3.6l1.2 1.4h7.3c1 0 1.8.8 1.8 1.8v8.6c0 1-.8 1.8-1.8 1.8H4.8c-1 0-1.8-.8-1.8-1.8V7.2z"/></svg>
       <span class="nav-label">Sources</span>
     </button>
+    <span class="nav-group" data-i18n="serviceGroup">Service</span>
     <button data-tab="queries" data-i18n="navQueries">
       <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h13"/></svg>
       <span class="nav-label">Queries</span>
@@ -70,11 +77,22 @@
 </aside>
 
 <div class="content">
-  <div class="topbar"><h1 id="page-title" data-i18n="navBoard">Dashboard</h1></div>
+  <div class="topbar"><h1 id="page-title" data-i18n="navStudio">Workspace</h1>
+    <button id="global-find" class="ghost"><span>Search</span><kbd>⌘ K</kbd></button>
+  </div>
   <main>
   <!-- Dashboard: aggregates over the query log and the index -->
-  <section id="tab-board">
-    <div class="range-row">
+  <section id="tab-studio">
+    <div id="space-main">
+      <div id="space-tabs"></div>
+      <div id="space-hero"></div>
+      <div id="space-actions"></div>
+      <div id="space-feed"></div>
+    </div>
+    <aside id="space-side"></aside>
+  </section>
+  <section id="tab-board" class="hidden">
+    <div class="range-row"><h2 data-i18n="overview">Overview</h2>
       <div class="seg" id="board-range">
         <button data-range="today" data-i18n="rgToday">today</button>
         <button data-range="7d" class="on" data-i18n="rg7d">7 days</button>
@@ -114,26 +132,35 @@
 
   <!-- Graph: the wikilink map, force-laid-out on a canvas -->
   <section id="tab-graph" class="hidden">
-    <div class="info-card graph-intro">
-      <p class="info-title" data-i18n="graphIntro">How your notes point at each other.</p>
+    <details class="info-card graph-intro">
+      <summary class="info-title" data-i18n="graphIntro">How your notes point at each other.</summary>
       <p data-i18n="graphP1"><b>Edges are <code>[[wikilinks]]</code></b>, rebuilt on every ingest — the same map Obsidian's graph view draws, but shared with your AI tools through MCP.</p>
       <p data-i18n="graphP2">Drag nodes to rearrange; click one for its links. Notes with no links sit at the edge of the pack — they are the ones nobody connects yet.</p>
+    </details>
+    <div class="graph-tools">
+      <span id="graph-count" class="muted"></span>
+      <button id="graph-reset" class="secondary" data-i18n="resetLayout">Reset layout</button>
     </div>
     <div class="graph-wrap">
+      <div id="graph-empty" class="muted hidden" data-i18n="graphEmpty"></div>
       <canvas id="graph-canvas"></canvas>
       <div id="graph-info" class="graph-info hidden"></div>
-      <div id="graph-empty" class="muted hidden" data-i18n="graphEmpty"></div>
     </div>
   </section>
 
   <!-- Overview -->
   <section id="tab-dash" class="hidden">
-    <div class="row">
+    <div class="seg" id="query-mode">
+      <button class="on" data-mode="search" data-i18n="btnSearch">Search</button>
+      <button data-mode="ask" data-i18n="aiMode">Ask AI</button>
+    </div>
+    <div class="row search-bar">
       <input id="q" data-i18n-ph="phSearch" placeholder="Search the knowledge base…">
       <button id="qbtn" data-i18n="btnSearch">Search</button>
-      <input id="ask" data-i18n-ph="phAsk" placeholder="Ask a question…">
-      <button id="askbtn" data-i18n="btnAsk">Ask</button>
+      <input class="hidden" id="ask" data-i18n-ph="phAsk" placeholder="Ask a question…">
+      <button class="hidden" id="askbtn" data-i18n="btnAsk">Ask</button>
     </div>
+    <p id="search-tip" class="muted" data-i18n="searchTip"></p>
     <div id="query-wrap" class="query-wrap">
       <div class="query-main">
         <pre id="answer" class="answer hidden"></pre>
@@ -168,6 +195,7 @@
           </select>
           <button id="mem-new" data-i18n="btnNew">＋ New memory</button>
         </div>
+        <input id="mem-find" type="search" data-i18n-ph="filterTitle">
         <ul id="mem-list"></ul>
       </div>
       <div class="edit-pane">
@@ -189,16 +217,18 @@
       <button id="summarize-btn" data-i18n="btnSummarize">Re-summarize harnesses</button>
       <span id="busy" class="muted"></span>
     </div>
+    <div id="index-summary" class="stat-grid"></div>
+    <h2 data-i18n="indexDetails">Index details</h2>
     <pre id="stats-out" class="block"></pre>
   </section>
 
   <!-- Sources: what feeds the index, plus drag-and-drop upload -->
   <section id="tab-sources" class="hidden">
-    <div class="info-card">
-      <p class="info-title" data-i18n="srcIntro">Directories and files that feed this index.</p>
+    <details class="info-card">
+      <summary class="info-title" data-i18n="srcIntro">Directories and files that feed this index.</summary>
       <p data-i18n="srcP1"><b>Directories</b> come from <code>[[sources]]</code> in config.toml and are re-scanned by <code>loci ingest</code> / <code>loci watch</code>.</p>
       <p data-i18n="srcP2"><b>Uploads</b> are dropped into the instance's memories tree and indexed immediately — no rebuild, no key in the way. Use it for a spec, a PDF, meeting notes you want every agent to find.</p>
-    </div>
+    </details>
 
     <div class="row">
       <button id="src-refresh" data-i18n="btnRefresh">Refresh</button>
@@ -227,13 +257,13 @@
 
   <!-- Queries: the read-side log (search/ask), separate from the write audit -->
   <section id="tab-queries" class="hidden">
-    <div class="info-card">
-      <p class="info-title" data-i18n="qIntro">Every search and question this instance answered, newest first.</p>
+    <details class="info-card">
+      <summary class="info-title" data-i18n="qIntro">Every search and question this instance answered, newest first.</summary>
       <p data-i18n="qP1"><b>Why it exists:</b> when several agents share one instance, "Codex got nothing" is usually a query that hit an empty or different index. Write auditing cannot see that; this can.</p>
       <p data-i18n="qP2"><b>What is stored:</b> time, who, kind, the query text, hit count, the top result's location, and how long it took. The returned text is never stored.</p>
       <p data-i18n="qP3"><b>Retention:</b> newest 500 in memory. Set <code>[http] query_log</code> to also append them to a JSONL file.</p>
       <p data-i18n="qP4"><b>Sessions view:</b> the same log, grouped by where the answer came from and split by who asked.</p>
-    </div>
+    </details>
     <div class="row q-toolbar">
       <div class="segs q-views">
         <button type="button" data-qview="sessions" class="on" data-i18n="qViewSessions">Sessions</button>
@@ -267,12 +297,13 @@
 
   <!-- Audit -->
   <section id="tab-audit" class="hidden">
-    <div class="info-card">
-      <p class="info-title" data-i18n="auditIntro">Audit trail of every write and admin action on this loci instance.</p>
+    <details class="info-card">
+      <summary class="info-title" data-i18n="auditIntro">Audit trail of every write and admin action on this loci instance.</summary>
       <p data-i18n="auditP1"><b>What gets logged:</b> memory create / edit / delete, remember, ingest triggers, harness re-summarize.</p>
       <p data-i18n="auditP2"><b>Who it's for:</b> when several people or agents share this instance via [[auth.tokens]], trace exactly who changed what, and when.</p>
       <p data-i18n="auditP3"><b>Retention:</b> newest 500 events in memory (cleared on service restart); the full history goes to the service log.</p>
-    </div>
+    </details>
+    <div class="row"><input type="search" id="audit-find" data-i18n-ph="filterLog"><button id="audit-refresh" data-i18n="btnRefresh">Refresh</button></div>
     <div id="audit-wrap" class="tablewrap">
       <table id="audit-table"><thead>
       <tr>
@@ -300,6 +331,7 @@
   </div>
 </div>
 
+<script src="/ui/workspace.js"></script>
 <script src="/ui/app.js"></script>
 </body>
 </html>

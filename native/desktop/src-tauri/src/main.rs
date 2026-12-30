@@ -16,36 +16,27 @@ fn main() {
 
     tauri::Builder::default()
         .setup(move |app| {
-            // The demo notes go beside the executable, not in the caller's
-            // cwd: launching the .app from Finder/Dock gives an arbitrary cwd
-            // (often /). Packaged, that directory is read-only as often as
-            // not — an installer's Program Files, a mounted AppImage, the
-            // place macOS moves a downloaded app to before launching it — and
-            // the server then started not at all. The application's own data
-            // directory is the second choice.
             let beside_exe = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join("loci-demo-notes");
-            let root =
-                loci_cli::console::corpus_root(beside_exe.clone(), || {
-                    let own = app
-                        .path()
-                        .app_data_dir()
-                        .map_err(|e| std::io::Error::other(format!("application data directory: {e}")))?
-                        .join("loci-demo-notes");
-                    std::fs::create_dir_all(&own)
-                        .map_err(|e| std::io::Error::other(format!("make {}: {e}", own.display())))?;
-                    Ok(own)
-                })
-                .map_err(|e| format!("corpus directory: {e}"))?;
-            if root != beside_exe {
-                eprintln!(
-                    "loci: the corpus cannot go beside the executable — it is kept in {}",
-                    root.display()
-                );
-            }
+            let data_dir = || {
+                app.path()
+                    .app_data_dir()
+                    .map(|p| p.join("loci-demo-notes"))
+                    .map_err(std::io::Error::other)
+            };
+            // Never modify a signed macOS application bundle. A replacement
+            // also removes files written inside it by earlier versions.
+            #[cfg(target_os = "macos")]
+            let root = mac_corpus(&beside_exe, data_dir()?)?;
+            #[cfg(not(target_os = "macos"))]
+            let root = loci_cli::console::corpus_root(beside_exe, || {
+                let dir = data_dir()?;
+                std::fs::create_dir_all(&dir)?;
+                Ok(dir)
+            })?;
 
             std::thread::spawn(move || {
                 let cfg = loci_core::config::Config::default();
@@ -68,4 +59,62 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(target_os = "macos")]
+fn mac_corpus(legacy: &std::path::Path, dest: PathBuf) -> std::io::Result<PathBuf> {
+    use std::fs;
+    use std::path::Path;
+
+    fn copy_notes(from: &Path, to: &Path) -> std::io::Result<()> {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let target = to.join(entry.file_name());
+            if kind.is_dir() {
+                copy_notes(&entry.path(), &target)?;
+            } else if kind.is_file() && !entry.file_name().to_string_lossy().starts_with(".index.db") {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    if !dest.try_exists()? && legacy.is_dir() && !legacy.is_symlink() {
+        fs::create_dir_all(dest.parent().expect("application data directory"))?;
+        let stage = dest.with_extension(format!("import-{}", std::process::id()));
+        copy_notes(legacy, &stage)?;
+        // The console rebuilds its index using the new absolute paths.
+        fs::rename(stage, &dest)?;
+    }
+    fs::create_dir_all(&dest)?;
+    Ok(dest)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn legacy_notes_are_copied_once_without_index_or_links() {
+        let root = std::env::temp_dir().join(format!("loci-migration-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let old = root.join("legacy");
+        let new = root.join("data/notes");
+        fs::create_dir_all(old.join("memories")).unwrap();
+        fs::write(old.join("memories/a.md"), "old").unwrap();
+        fs::write(old.join(".index.db-wal"), "cache").unwrap();
+        std::os::unix::fs::symlink(&root, old.join("cycle")).unwrap();
+        mac_corpus(&old, new.clone()).unwrap();
+        assert_eq!(fs::read_to_string(new.join("memories/a.md")).unwrap(), "old");
+        assert!(!new.join(".index.db-wal").exists());
+        assert!(!new.join("cycle").exists());
+        fs::write(new.join("memories/a.md"), "edited").unwrap();
+        mac_corpus(&old, new.clone()).unwrap();
+        assert_eq!(fs::read_to_string(new.join("memories/a.md")).unwrap(), "edited");
+        assert_eq!(fs::read_to_string(old.join("memories/a.md")).unwrap(), "old");
+        fs::remove_dir_all(root).unwrap();
+    }
 }

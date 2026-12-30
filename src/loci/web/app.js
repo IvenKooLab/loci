@@ -11,6 +11,11 @@ let memSelection = null;             // {name, isNew}
 /* ---------- i18n ---------- */
 const I18N = {
   en: {
+    deskGroup:"Home", libraryGroup:"Library", serviceGroup:"Service", overview:"Overview",
+    resetLayout:"Reset layout", aiMode:"Ask AI", filterTitle:"Filter by title or file name", filterLog:"Filter by actor, action or detail",
+    indexDetails:"Index details", searchTip:"Search a term, then select a result to read its source and copy a citation.",
+    askTip:"The configured model receives the question and matching passages.", noAI:"No model enabled here. Use local search to find passages.",
+    navStudio: "Workspace",
     title: "loci console",
     tagline: "Shared memory layer for your AI coding tools",
     navBoard: "Dashboard", navGraph: "Graph", navDash: "Search", navMem: "Memories", navStats: "Index",
@@ -83,6 +88,7 @@ const I18N = {
     cardMem: "memory notes", cardSrc: "source dirs",
     boardTop: "Top queries", boardMiss: "Zero-hit queries",
     boardSrc: "Chunks per source", boardAct: "Recent activity",
+    none: "No missed queries", fileCount: "Indexed files", chunkCount: "Indexed passages",
     boardEmpty: "No queries in this range yet.",
     boardRangeNote: (n) => `based on ${n} logged queries`,
     indexing: "indexing…", summarizing: "summarizing…",
@@ -93,6 +99,11 @@ const I18N = {
     errorPrefix: "error: ",
   },
   zh: {
+    deskGroup:"主页", libraryGroup:"知识库", serviceGroup:"服务管理", overview:"使用概览",
+    resetLayout:"重置布局", aiMode:"AI 问答", filterTitle:"筛选标题或文件名", filterLog:"筛选操作者、动作或详情",
+    indexDetails:"索引详情", searchTip:"输入关键词，选择匹配段落即可查看原文、复制引用。",
+    askTip:"问题和匹配段落会发送给已配置的模型。", noAI:"当前服务没有启用模型，可用本地检索查找原文。",
+    navStudio: "工作台",
     title: "loci 管理台",
     tagline: "AI 编码工具的共享记忆层",
     navBoard: "看板", navDash: "检索", navMem: "记忆", navStats: "索引",
@@ -100,13 +111,13 @@ const I18N = {
     phSearch: "搜索知识库…", phAsk: "输入问题…",
     btnSearch: "搜索", btnAsk: "提问",
     searching: "检索中…", thinking: "思考中…（LLM 合成需要几秒）",
-    hHarnesses: "工具（Harness）",
+    hHarnesses: "已连接的代码助手",
     optAll: "全部", optShared: "共享记忆", optHarness: "工具记忆",
     btnNew: "＋ 新建记忆", pickNote: "选择左侧记忆",
     btnSave: "保存", btnDelete: "删除",
     phEditor: "在左侧选择一条记忆，或新建一条",
     btnIngest: "重建索引（ingest）", btnSummarize: "重新生成 harness 摘要",
-    qIntro: "本实例回答过的每一次检索与提问，最新在前。",
+    qIntro: "查询记录包含哪些信息？",
     qP1: "<b>为什么要有：</b>多个 agent 共用一个实例时，「Codex 搜不到」往往是因为它查的是空索引或另一个索引。写入审计看不到这件事，这里能看到。",
     qP2: "<b>记录什么：</b>时间、操作者、类型、查询原文、命中数、首条结果位置、耗时。不记录返回的正文。",
     qP3: "<b>保留多久：</b>内存中最近 500 条。设置 <code>[http] query_log</code> 可另外追加写入 JSONL 文件。",
@@ -119,7 +130,7 @@ const I18N = {
     auditPreview: "这是使用示例数据的只读预览，未连接你的真实操作记录，无需在这里创建管理员账号。",
     thTime: "时间", thWho: "操作者", thRole: "角色", thAction: "动作", thDetail: "详情",
     thKind: "类型", thQuery: "查询", thHits: "命中", thTop: "首条结果", thMs: "耗时",
-    srcIntro: "喂给这份索引的目录与文件。",
+    srcIntro: "哪些目录和文件会被索引？",
     srcP1: "<b>目录</b> 来自 config.toml 的 <code>[[sources]]</code>，由 <code>loci ingest</code> / <code>loci watch</code> 重新扫描。",
     srcP2: "<b>上传</b> 的文件放进实例的记忆目录并立即建索引——不用重建、不用先配 key。适合丢一份规格、PDF、会议记录，让所有 agent 都能搜到。",
     dropMain: "把文件拖到这里，或者", dropPick: "选择文件",
@@ -152,7 +163,7 @@ const I18N = {
     fresh: "最新", stale: "待更新", missing: "未生成",
     badgeTip: "摘要已过期——点击重新生成",
     navGraph: "图谱",
-    graphIntro: "笔记之间如何互相指向。",
+    graphIntro: "如何查看和调整笔记关系？",
     graphP1: "<b>连线来自已索引笔记的 <code>[[wiki 链接]]</code></b>；虚线节点表示尚未解析的目标。",
     graphP2: "拖动节点调整位置，选择笔记查看关联并搜索内容。",
     graphEmpty: "还没有链接——写一条包含 [[另一条笔记]] 的笔记并重新索引。",
@@ -165,6 +176,7 @@ const I18N = {
     cardMem: "记忆条数", cardSrc: "来源目录",
     boardTop: "高频查询", boardMiss: "零命中查询",
     boardSrc: "来源分布", boardAct: "近期活动",
+    none: "暂无未命中的查询", fileCount: "已索引文件", chunkCount: "已索引段落",
     boardEmpty: "该区间还没有查询记录。",
     boardRangeNote: (n) => `基于最近 ${n} 条查询日志`,
     indexing: "索引中…", summarizing: "总结中…",
@@ -183,12 +195,13 @@ const THEME_KEY = "loci.theme";
 let theme = localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
 function applyTheme() {
   document.documentElement.dataset.theme = theme;
-  $("#theme-btn").textContent = theme === "dark" ? "☀️" : "🌙";
+  $("#theme-btn").textContent = theme === "dark" ? "☀" : "◐";
 }
 $("#theme-btn").addEventListener("click", () => {
   theme = theme === "dark" ? "light" : "dark";
   localStorage.setItem(THEME_KEY, theme);
   applyTheme();
+  if (graphCache && !$("#tab-graph").classList.contains("hidden")) drawGraph(graphCache);
 });
 const t = (k, ...a) => {
   const v = (I18N[lang] ?? I18N.en)[k] ?? I18N.en[k] ?? k;
@@ -264,6 +277,9 @@ function refreshActiveTab() {
     const lbl = btn.querySelector(".nav-label");
     pt.textContent = lbl ? lbl.textContent : btn.textContent;
   }
+  workspace.translate();
+  if (tab === "studio") workspace.open();
+  if (tab === "dash") setQueryMode(queryMode);
   if (tab === "board") loadBoard();
   if (tab === "graph") loadGraph();
   if (tab === "mem") loadMemories();
@@ -278,6 +294,7 @@ document.querySelectorAll("nav button[data-tab]").forEach((b) =>
     b.classList.add("on");
     document.querySelectorAll("main section").forEach((s) => s.classList.add("hidden"));
     $(`#tab-${b.dataset.tab}`).classList.remove("hidden");
+    $("main").scrollTop = 0;
     refreshActiveTab();
   })
 );
@@ -457,8 +474,27 @@ $("#ev-copy").addEventListener("click", async () => {
   setTimeout(() => { btn.textContent = t("evCopy"); }, 1200);
 });
 
+let queryMode = "search", modelAvailable = null;
+function setQueryMode(mode) {
+  queryMode = mode;
+  const ask = mode === "ask";
+  for (const b of document.querySelectorAll("#query-mode button")) {
+    b.classList.toggle("on", b.dataset.mode === mode);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
+  }
+  for (const id of ["#q","#qbtn"]) $(id).classList.toggle("hidden", ask);
+  for (const id of ["#ask","#askbtn"]) $(id).classList.toggle("hidden", !ask);
+  $("#search-tip").textContent = t(ask ? modelAvailable === false ? "noAI" : "askTip" : "searchTip");
+}
+$("#query-mode").onclick = e => {
+  if (!e.target.dataset.mode) return;
+  setQueryMode(e.target.dataset.mode);
+  $(queryMode === "ask" ? "#ask" : "#q").focus();
+};
 async function runQuery() {
-  const q = $("#q").value.trim(), ask = $("#ask").value.trim();
+  const q = queryMode === "search" ? $("#q").value.trim() : "";
+  const ask = queryMode === "ask" ? $("#ask").value.trim() : "";
+  if (ask && modelAvailable === false) return;
   if (!q && !ask) return;
   const out = $("#answer"), ul = $("#hits");
   const busy = ask ? $("#askbtn") : $("#qbtn");
@@ -482,7 +518,7 @@ async function runQuery() {
     if (Array.isArray(data.hits) && data.hits.length) {
       out.classList.add("hidden");
       renderHits(data.hits);
-      showEvidence(0);
+      if (matchMedia("(min-width:901px)").matches) showEvidence(0); else closeEvidence();
       return;
     }
     // no hits (or an older server that sends only `result`): text view
@@ -644,6 +680,10 @@ async function loadMemories() {
     .map((m) => {
       const li = document.createElement("li");
       li.dataset.name = m.name;
+      li.tabIndex = 0;
+      li.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openMemory(m.name); }
+      });
       if (memSelection?.name === m.name) li.classList.add("on");
       li.append(document.createTextNode(m.title || m.name));
       const small = document.createElement("small");
@@ -718,12 +758,34 @@ async function loadStats() {
       `  ${h.name}  ${h.files} ${t("files")} / ${h.chunks} ${t("chunks")}  ${t("updated")}: ${t(h.summary.status)}`).join("\n");
   }
   $("#stats-out").textContent = text;
+  const summary = $("#index-summary");
+  summary.replaceChildren();
+  const data = await api("/sources").catch(() => null);
+  if (data?.indexed) {
+    for (const [key, value] of [["fileCount",data.indexed.files],["chunkCount",data.indexed.chunks],["cardSrc",data.sources?.length]]) {
+      if (value == null) continue;
+      const card = el("div","stat-card");
+      card.append(el("div","k",t(key)),el("div","v",value));
+      summary.append(card);
+    }
+  }
   $("#ingest-btn").style.display = isAdmin() ? "" : "none";
   $("#summarize-btn").style.display = isAdmin() ? "" : "none";
 }
 
+function filterRows(selector, input) {
+  const needle = $(input).value.trim().toLowerCase();
+  for (const row of document.querySelectorAll(selector)) {
+    row.hidden = !(row.textContent + " " + (row.dataset.name || "")).toLowerCase().includes(needle);
+  }
+}
+$("#audit-find").oninput = () => filterRows("#audit-table tbody tr","#audit-find");
+$("#audit-refresh").onclick = loadAudit;
+$("#mem-find").oninput = () => filterRows("#mem-list li","#mem-find");
+new MutationObserver($("#mem-find").oninput).observe($("#mem-list"),{childList:true});
 async function loadAudit() {
   const admin = isAdmin();
+  $("#audit-find").parentElement.classList.toggle("hidden", !admin);
   $("#audit-hint").classList.toggle("hidden", admin);
   $("#audit-wrap").classList.toggle("hidden", !admin);
   if (!admin) { $("#audit-hint").textContent = t(me?.preview ? "auditPreview" : "adminRequired"); return; }
@@ -733,13 +795,14 @@ async function loadAudit() {
     const { audit } = await api("/audit");
     for (const a of audit) {
       const row = document.createElement("tr");
-      for (const value of [a.ts, a.label, a.role, a.action, a.detail]) {
+      for (const value of [a.ts, a.label, a.label === "local" && a.role === "admin" ? (lang === "zh" ? "本机" : "Local") : a.role, a.action, a.detail]) {
         const cell = document.createElement("td");
         cell.textContent = value ?? "";
         row.append(cell);
       }
       body.append(row);
     }
+    $("#audit-find").oninput();
     if (!audit.length) {
       $("#audit-hint").textContent = lang === "zh" ? "本次服务启动后还没有操作记录。搜索记录请查看「查询」。" : "No changes recorded since this service started. For searches, open Queries.";
       $("#audit-hint").classList.remove("hidden");
@@ -920,7 +983,7 @@ async function loadBoard() {
     [t("cardSearch"), searches, ""],
     [t("cardAsk"), asks, ""],
     [t("cardAvg"), avgHits.toFixed(1), ""],
-    [t("cardZero"), zeroPct + "%", zeroPct >= 30 ? "high zero-hit rate" : ""],
+    [t("cardZero"), zeroPct + "%", zeroPct >= 30 ? (lang === "zh" ? "未命中率偏高" : "High zero-hit rate") : ""],
     [t("cardChunks"), indexed.chunks, ""],
     [t("cardMem"), memories, ""],
     [t("cardSrc"), sources.length, ""],
@@ -1039,8 +1102,11 @@ async function graphBacklinks(source) {
   return n;
 }
 
+$("#graph-reset").onclick = () => graphCache ? drawGraph(graphCache) : loadGraph();
 function loadGraph() {
-  api("/graph").then((g) => { graphCache = g; drawGraph(g || { nodes: [], links: [] }); })
+  api("/graph").then((g) => { graphCache = g;
+    $("#graph-count").textContent = lang === "zh" ? (g.nodes.length+" 篇笔记 · "+g.links.length+" 条链接") : (g.nodes.length+" notes · "+g.links.length+" links");
+    drawGraph(g || { nodes: [], links: [] }); })
     .catch(() => drawGraph({ nodes: [], links: [] }));
 }
 
@@ -1051,7 +1117,6 @@ function drawGraph(g) {
   const box = canvas.parentElement.getBoundingClientRect();
   if (box.width > 0) {
     canvas.width = Math.floor(box.width);
-    canvas.height = Math.floor(Math.min(620, Math.max(380, box.width * 0.62)));
   }
   // Same basename in two dirs (docs/ and docs/en/): prefix the parent so the
   // canvas doesn't show two indistinguishable "01-hardware-limits" labels.
@@ -1115,9 +1180,9 @@ function drawGraph(g) {
   const linked = new Set();
   links.forEach(([a, b]) => { linked.add(a); linked.add(b); });
   const islands = nodes.filter((n) => !linked.has(n));
-  const columns = Math.max(1, Math.floor(canvas.width / 180));
+  const columns = Math.max(1, Math.min(islands.length, Math.floor(canvas.width / 180)));
   const rows = Math.ceil(islands.length / columns);
-  const graphHeight = linked.size ? 360 : 0;
+  const graphHeight = linked.size ? Math.max(340, (globalThis.innerHeight || 720) - 240) : 0;
   canvas.height = Math.max(linked.size ? 380 : 160, graphHeight + rows * 92 + 48);
   canvas.style.height = `${canvas.height}px`;
   islands.forEach((n, i) => {
@@ -1194,6 +1259,7 @@ function drawGraph(g) {
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
     ctx.globalAlpha = 1;
+    const occupied = new Map();
     for (const n of nodes) {
       const r = 6 + Math.min(10, Math.sqrt(n.chunks) * 2);
       ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 7);
@@ -1204,14 +1270,21 @@ function drawGraph(g) {
       ctx.strokeStyle = n.ghost ? line : acc; ctx.lineWidth = 1.8; ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = n.ghost ? style.getPropertyValue("--muted").trim() || "#999" : fg;
-      ctx.font = "11px -apple-system, sans-serif";
+      ctx.font = "12px -apple-system, sans-serif";
       const maxLabel = Math.min(160, canvas.width - 24);
       let label = n.name;
       while (label.length > 1 && ctx.measureText(label).width > maxLabel) label = label.slice(0, -1);
       if (label !== n.name) label += "…";
       const labelX = Math.max(8, Math.min(n.x - ctx.measureText(label).width / 2,
         canvas.width - ctx.measureText(label).width - 8));
-      ctx.fillText(label, labelX, n.y + r + 18);
+      const x2 = labelX + ctx.measureText(label).width, y = Math.min(canvas.height-6, n.y+r+18);
+      const band = Math.floor(y/16);
+      const overlaps = k => occupied.get(k)?.some(b => Math.abs(b.y-y)<16 && b.x<x2+5 && b.end>labelX-5);
+      if (n === graphSim.picked || !(overlaps(band-1) || overlaps(band) || overlaps(band+1))) {
+        ctx.fillText(label,labelX,y);
+        if (!occupied.has(band)) occupied.set(band, []);
+        occupied.get(band).push({x:labelX,end:x2,y});
+      }
     }
   }
 
@@ -1424,9 +1497,10 @@ function qRow(r, depth = 0) {
   retry.title = String(r.query || "");
   retry.onclick = (e) => {
     e.stopPropagation();
+    document.querySelector('nav button[data-tab="dash"]')?.click();
+    setQueryMode("search");
     const box = $("#q");
     if (box) { box.value = String(r.query || ""); box.focus(); }
-    document.querySelector('nav button[data-tab="dash"]')?.click();
   };
   const copy = qEl("button", "q-copy", t("qCopy"));
   copy.type = "button";
@@ -1622,7 +1696,7 @@ $("#queries-refresh").addEventListener("click", loadQueries);
 /* ---------- boot ---------- */
 $("#login-btn").addEventListener("click", trySignIn);
 $("#token").addEventListener("keydown", (e) => e.key === "Enter" && trySignIn());
-$("#qbtn").addEventListener("click", runQuery);
+$("#qbtn").addEventListener("click", () => { setQueryMode("search"); runQuery(); });
 $("#askbtn").addEventListener("click", runQuery);
 $("#q").addEventListener("keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); runQuery(); }
@@ -1642,9 +1716,12 @@ async function boot() {
   try {
     const h = await api("/health");
     me = h.me || null;
-    $("#who").textContent = me ? `${me.label} · ${me.role}` : "";
+    $("#who").textContent = me?.label==="local" ? (lang==="zh"?"本地连接":"Local connection") : me ? `${me.label} · ${me.role}` : "";
     if (h.version) $("#ver").textContent = `v${h.version}`;
-    await loadBoard();
+    modelAvailable = h.workspace_ai;
+    $("#askbtn").disabled = modelAvailable === false;
+    workspace.setup(h);
+    refreshActiveTab();
   } catch (e) { /* login overlay shown on 401; other errors surface inline */ }
 }
 
@@ -1658,7 +1735,7 @@ new ResizeObserver(() => {
   graphResizeFrame = requestAnimationFrame(() => {
     if (!$("#tab-graph").classList.contains("hidden") && graphCache) {
       const width = Math.floor($("#graph-canvas").parentElement.getBoundingClientRect().width);
-      if (width > 0 && width !== $("#graph-canvas").width) drawGraph(graphCache);
+      if (width > 0) drawGraph(graphCache);
     }
   });
-}).observe($("#graph-canvas").parentElement);
+}).observe($("main"));

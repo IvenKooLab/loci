@@ -135,3 +135,11 @@ def test_link_or_skip_translates_privilege_error(tmp_path, monkeypatch):
     monkeypatch.setattr("pathlib.Path.symlink_to", broken)
     with pytest.raises(OSError, match="disk full"):
         _link_or_skip(tmp_path / "a", tmp_path / "b")
+
+
+def test_workspace_without_model(api):
+    request, _, _ = api
+    status, health = request("GET", "/health")
+    assert status == 200 and health["workspace_ai"] is False
+    status, body = request("POST", "/draft", json.dumps({"text": "note"}))
+    assert status == 400 and body["error"] == "model unavailable"

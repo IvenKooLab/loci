@@ -81,6 +81,7 @@ class Preview(BaseHTTPRequestHandler):
     def do_GET(self):
         route = urlsplit(self.path).path
         assets = {"/ui": ("index.html", "text/html; charset=utf-8"),
+                  "/ui/workspace.js": ("workspace.js", "application/javascript"),
                   "/ui/app.js": ("app.js", "application/javascript"),
                   "/ui/style.css": ("style.css", "text/css")}
         if route in assets:
