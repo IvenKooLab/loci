@@ -34,17 +34,25 @@ pytest                        # fully offline — no API keys needed
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module map and
 step-by-step notes on extending the pipeline.
 
-## Updating the MCP Registry
+## Publishing PyPI and MCP releases
 
-After publishing a new `loci-rag` wheel, confirm the version on
-[PyPI](https://pypi.org/project/loci-rag/). Set both `version` and
-`packages[0].version` in `server.json` to that release. The development
-version in `pyproject.toml` can be ahead of PyPI.
+Publish a stable GitHub Release from a main-branch commit tagged `vX.Y.Z`
+matching the version in `pyproject.toml`. Leave drafts and prereleases for
+testing. If attaching the wheel and sdist, upload both before publishing
+the draft. Without Python assets the workflow builds from the tag.
 
-Merging the manifest into `main` runs [Publish MCP Registry metadata](https://github.com/IvenKooLab/loci/actions/workflows/publish-mcp.yml).
-It checks the wheel and ownership marker, then publishes via GitHub OIDC.
-If PyPI was still updating, rerun the workflow from `main`. Confirm both
-versions in the [latest registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.IvenKooLab%2Floci/versions/latest).
+[Publish PyPI and MCP](https://github.com/IvenKooLab/loci/actions/workflows/publish-pypi.yml)
+verifies the latest release, publishes via PyPI Trusted Publishing
+(`IvenKooLab/loci`, `publish-pypi.yml`, environment `pypi`), and checks
+the wheel, source distribution and ownership marker on PyPI. It then updates
+both versions in `server.json` and directly calls the Registry workflow.
+GitHub token pushes do not themselves trigger new workflow runs.
+
+For recovery, dispatch the workflow from main for the latest stable release.
+Existing uploads are skipped. If only the Registry step failed, run
+[Publish MCP Registry metadata](https://github.com/IvenKooLab/loci/actions/workflows/publish-mcp.yml)
+from main. Check both versions in the
+[latest registry entry](https://registry.modelcontextprotocol.io/v0.1/servers/io.github.IvenKooLab%2Floci/versions/latest).
 
 ## Commit style
 

@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths: [server.json]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -16,15 +21,17 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'IvenKooLab/loci' && github.ref == 'refs/heads/main'
+    if: github.repository == 'IvenKooLab/loci' && (github.ref == 'refs/heads/main' || (github.event_name == 'release' && inputs.version != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
+      EXPECTED_VERSION: ${{ inputs.version }}
       MCP_PUBLISHER_VERSION: v1.8.1
       REGISTRY_URL: https://registry.modelcontextprotocol.io/v0.1/servers/io.github.IvenKooLab%2Floci/versions
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           persist-credentials: false
 
       # The checkout may already be ahead of the latest installable wheel.
@@ -33,6 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(jq -er '.version' server.json)
+          [[ -z "$EXPECTED_VERSION" || "$version" == "$EXPECTED_VERSION" ]]
           jq -e --arg v "$version" '
             .name == "io.github.IvenKooLab/loci" and
             .packages[0].identifier == "loci-rag" and .packages[0].version == $v
@@ -43,7 +51,7 @@ jobs:
               (.info.description | contains("mcp-name: io.github.IvenKooLab/loci")) and
               any(.urls[]; .packagetype == "bdist_wheel" and .yanked == false)
             '
-          current=$(curl -fsSL --retry 3 "$REGISTRY_URL/latest" | jq -er '.server.version')
+          current=$(curl -fsSL --retry 3 "$REGISTRY_URL/latest" | jq -er '.server | select(.version == .packages[0].version) | .version')
           if [[ "$current" != "$version" ]]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
@@ -67,3 +75,18 @@ jobs:
           ./mcp-publisher validate
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
+
+
+      - name: Confirm both versions in the public Registry
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' server.json)
+          for attempt in {1..30}; do
+            if curl -fsSL "$REGISTRY_URL/latest" | jq -e --arg v "$version" '
+              .server.version == $v and .server.packages[0].version == $v
+            '; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1

@@ -1,0 +1,144 @@
+name: Publish PyPI and MCP
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: stable-release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: >-
+      github.repository == 'IvenKooLab/loci' &&
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'release' && !github.event.release.prerelease))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.target.outputs.version }}
+    steps:
+      - id: target
+        name: Select latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
+          tag=$(jq -er '.tag_name' "$RUNNER_TEMP/latest.json")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ -z "$EVENT_TAG" || "$EVENT_TAG" == "$tag" ]]
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.target.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify release distributions or build from the tag
+        env:
+          VERSION: ${{ steps.target.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          python -c 'import tomllib,os; assert tomllib.load(open("pyproject.toml","rb"))["project"]["version"] == os.environ["VERSION"]'
+          mkdir -p dist
+          manifest="$RUNNER_TEMP/latest.json"
+          if jq -e 'any(.assets[]; .name | endswith(".whl") or startswith("loci_rag-"))' "$manifest" >/dev/null; then
+            for f in "loci_rag-$VERSION-py3-none-any.whl" "loci_rag-$VERSION.tar.gz"; do
+              digest=$(jq -er --arg f "$f" '.assets[] | select(.name==$f) | .digest' "$manifest")
+              gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p "$f" -D dist
+              echo "${digest#sha256:}  dist/$f" | sha256sum -c -
+            done
+          else
+            python -m pip install build
+            python -m build
+          fi
+          python - <<'PY'
+          import email, os, zipfile, pathlib
+          version = os.environ['VERSION']
+          wheel = pathlib.Path(f'dist/loci_rag-{version}-py3-none-any.whl')
+          assert set(wheel.parent.iterdir()) == {wheel, wheel.with_name(f'loci_rag-{version}.tar.gz')}
+          with zipfile.ZipFile(wheel) as z:
+              meta = z.read(f'loci_rag-{version}.dist-info/METADATA')
+              headers = email.message_from_bytes(meta)
+              assert headers['Name'] == 'loci-rag' and headers['Version'] == version
+              assert b'mcp-name: io.github.IvenKooLab/loci' in meta
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  pypi:
+    needs: package
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
+      - name: Verify PyPI files and ownership marker
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..30}; do
+            if curl -fsSL https://pypi.org/pypi/loci-rag/json -o "$RUNNER_TEMP/live.json" &&
+               jq -e --arg v "$VERSION" '.info.version==$v and
+                 (.info.description | contains("mcp-name: io.github.IvenKooLab/loci")) and
+                 any(.urls[]; .packagetype=="sdist" and .yanked==false) and
+                 any(.urls[]; .packagetype=="bdist_wheel" and .yanked==false)' "$RUNNER_TEMP/live.json"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          exit 1
+
+  manifest:
+    needs: [package, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: Advance both manifest versions without force pushing
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          jq -e '.name=="io.github.IvenKooLab/loci" and .packages[0].identifier=="loci-rag"' server.json
+          jq --arg v "$VERSION" '.version=$v | .packages[0].version=$v' server.json > "$RUNNER_TEMP/server.json"
+          cp "$RUNNER_TEMP/server.json" server.json
+          if ! git diff --quiet -- server.json; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "chore: sync MCP manifest to PyPI $VERSION" -- server.json
+            git push origin HEAD:main
+          fi
+
+  registry:
+    needs: [package, manifest]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/publish-mcp.yml
+    with:
+      version: ${{ needs.package.outputs.version }}
