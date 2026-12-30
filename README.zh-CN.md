@@ -27,14 +27,14 @@ loci 将向量检索与 BM25 结合，回答附带「文件 > 章节」引用。
 
 [快速开始](#快速开始) · [接入 AI 工具](#接入-ai-工具) · [Web 管理台](#web-管理台) · [完整使用指南](docs/guide.zh-CN.md) · [English](README.md)
 
-![loci console — synthetic-data demo](docs/assets/console-demo-light.png)
+![loci 开发者工作台中的 Atlas 项目决策](docs/assets/console-demo-zh-light.png)
 
-*真实管理台界面，使用虚构演示数据；未连接个人知识库、账号或密钥，统计数字仅用于展示。*
+*示例使用虚构的 Atlas 项目笔记。检索结果和相似度仅用于演示。*
 
 <details>
-<summary>查看深色界面</summary>
+<summary>查看如何检索这条决策并复制引用（深色模式）</summary>
 
-![loci console — dark theme, fictional demo data](docs/assets/console-demo-dark.png)
+![深色检索页展示来源文件、匹配段落和复制引用按钮](docs/assets/console-demo-zh-dark.png)
 
 </details>
 

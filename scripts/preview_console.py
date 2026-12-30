@@ -2,33 +2,21 @@
 
 Run: python scripts/preview_console.py --port 8877
 Open http://127.0.0.1:8877/ui for documentation screenshots.
-All mutations and model calls are disabled. Only the three checked-in UI
+All mutations and model calls are disabled. Only the checked-in UI
 assets are served from disk; every API response below is a fixed fixture.
 """
 import argparse
-import sys
 import json
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 WEB = Path(__file__).resolve().parents[1] / "src/loci/web"
 
-def _version() -> str:
-    """Version only — no config, database or model import."""
-    try:
-        from loci import __version__
-        return __version__
-    except ImportError:                    # running straight from the checkout
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-        try:
-            from loci import __version__
-            return __version__
-        except Exception:
-            return "0.0.0-preview"
-
-
-VERSION = _version()
+# Avoid picking up unrelated installed wheels when documenting a checkout.
+PROJECT = (WEB.parents[2] / "pyproject.toml").read_text(encoding="utf-8")
+VERSION = re.search(r'^version = "([^"]+)"', PROJECT, re.MULTILINE).group(1)
 HARNESSES = [
     {"name": name, "display": display, "icon": icon,
      "files": files, "chunks": chunks, "last_updated": "2026-10-19 09:30",
@@ -69,7 +57,45 @@ The team uses Markdown notes so decisions remain readable across tools.
 """
 
 
+# Fictional notes for the workspace list and its note reader.
+MEMORIES = [
+    ("decisions.md", "[decision] Atlas · Choosing a humidity sensor",
+     "The BME280 drifted in the greenhouse. We chose the SHT45 for the next revision.\n\n"
+     "## Field test\n\nCompare both sensors against the reference logger for seven days. "
+     "Record humidity before sunrise and after watering.\n\n"
+     "## Release gate\n\nAdd the results to [[field-notes]] before signing off on the [[release-checklist]]."),
+    ("codex.md", "[agent] Codex · Offline test workflow", "Run the offline suite before tagging."),
+    ("release.md", "[github] Atlas v0.4 release notes", "Added field calibration and CSV export."),
+    ("power.md", "[decision] Battery life and sampling rate", "Sample every five minutes."),
+    ("claude.md", "[agent] Claude Code · Review checklist", "Check source references and units."),
+    ("radio.md", "[decision] ESP32-C6 radio selection", "Use the ESP32-C6 for the next revision."),
+    ("release-checklist.md", "Release checklist", NOTE),
+]
+
+
+MEMORIES_ZH = [
+    ("decisions.md", "[decision] Atlas · 温室湿度传感器选型",
+     "第一版使用了 BME280。连续三次浇水后，读数都偏离了参考仪器。下一版改用 SHT45。\n\n"
+     "## 现场验证\n\n两款传感器并排安装，连续记录七天。每天日出前和浇水后分别对照参考仪器。\n\n"
+     "## 发布前\n\n将结果写入 [[现场记录]]，再核对 [[发布清单]]。"),
+    ("codex.md", "[agent] Codex · 离线测试流程", "打标签前运行离线测试。"),
+    ("release.md", "[github] Atlas v0.4 发布说明", "新增现场校准和 CSV 导出。"),
+    ("power.md", "[decision] 电池续航与采样频率", "每五分钟采样一次。"),
+    ("claude.md", "[agent] Claude Code · 代码审查清单", "核对引用和计量单位。"),
+    ("radio.md", "[decision] 无线模块选型", "下一版采用 ESP32-C6。"),
+    ("release-checklist.md", "发布清单", "检查离线测试和引用。"),
+]
+
+
 class Preview(BaseHTTPRequestHandler):
+    @property
+    def chinese(self):
+        return self.headers.get("Accept-Language", "").lower().startswith("zh")
+
+    @property
+    def memories(self):
+        return MEMORIES_ZH if self.chinese else MEMORIES
+
     def send(self, status, data, mime="application/json; charset=utf-8"):
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
         self.send_response(status)
@@ -102,9 +128,15 @@ class Preview(BaseHTTPRequestHandler):
             return self.send(200, {"path": "/demo/atlas/decisions.md", "text": NOTE})
         if route == "/memories":
             return self.send(200, {"memories": [
-                {"name": "release-checklist.md", "title": "Release checklist", "group": "shared", "harness": "", "size": len(NOTE), "mtime": "2026-10-19 09:30"}]})
+                {"name": name, "title": title, "group": "shared", "harness": "",
+                 "size": len(text.encode()), "mtime": f"2026-10-{26-i:02} 09:30"}
+                for i, (name, title, text) in enumerate(self.memories)]})
         if route == "/memory":
-            return self.send(200, {"name": "release-checklist.md", "text": NOTE})
+            requested = parse_qs(urlsplit(self.path).query).get("name", [""])[0]
+            for name, _, text in self.memories:
+                if requested == name:
+                    return self.send(200, {"name": name, "text": text})
+            return self.send(404, {"error": "Unknown demo note"})
         if route == "/stats":
             return self.send(200, {"stats": "Demo fixture · 100 chunks · no database connected", "harness": HARNESSES})
         if route == "/audit":
@@ -136,23 +168,31 @@ class Preview(BaseHTTPRequestHandler):
     # fixed search fixture: no retriever, no embeddings, no model call — just
     # the shape the console renders, so the evidence pane can be reviewed
     SEARCH_HITS = [
-        {"source": "atlas/decisions.md", "section": "ADR-001: SHT45 over BME280",
-         "text": "## ADR-001: SHT45 over BME280\n\n**Context.** Revision A used a "
-                 "BME280 because it was already in the parts bin and does "
-                 "temperature, humidity and pressure in one package.\n\n"
-                 "**Decision.** A sensor whose error grows exactly where it is "
-                 "installed is not worth the EUR 2.50 saved.",
-         "tags": "atlas,hardware,adr", "distance": 0.0},
-        {"source": "atlas/decisions.md", "section": "ADR-002: ESP32-C6",
-         "text": "## ADR-002: ESP32-C6 over nRF52840\n\nThe nRF52840 wins on "
-                 "sleep current, but the difference is 10 uA against a 1.2 mA "
-                 "average — it changes the battery estimate by less than a day.",
-         "tags": "atlas,hardware,adr", "distance": 0.37},
-        {"source": "atlas/release-checklist.md", "section": "Before tagging",
-         "text": "Before tagging: bump the version in pyproject.toml, add the "
-                 "CHANGELOG entry, run the offline suite, then rebuild the "
-                 "wheel and check the bundle contents.",
-         "tags": "atlas,release", "distance": 0.55},
+        {"source": source, "section": section, "text": text, "tags": "atlas,hardware",
+         "distance": distance}
+        for source, section, text, distance in [
+            ("atlas/decisions.md", "ADR-001 · SHT45 over BME280",
+             "The BME280 drifted after each watering. The SHT45 stayed within our tolerance "
+             "in the same conditions. We chose the SHT45 despite the extra EUR 2.50 per unit.", 0.04),
+            ("atlas/field-notes.md", "Greenhouse trials",
+             "Both sensors ran beside the reference logger for seven days. The BME280 drifted "
+             "after three watering cycles.", 0.18),
+            ("atlas/release-checklist.md", "Sensor calibration",
+             "Check the SHT45 readings against the reference logger before shipping revision B.", 0.31),
+        ]
+    ]
+    SEARCH_HITS_ZH = [
+        {"source": source, "section": section, "text": text, "tags": "atlas,硬件",
+         "distance": distance}
+        for source, section, text, distance in [
+            ("atlas/decisions.md", "ADR-001 · 湿度传感器选型",
+             "每次浇水后，BME280 的湿度读数都会出现偏差。相同条件下，SHT45 的误差保持在允许范围内。"
+             "因此我们接受每台增加 2.50 欧元的成本，改用 SHT45。", 0.04),
+            ("atlas/field-notes.md", "温室对照试验",
+             "两款传感器与参考仪器并排运行七天。三次浇水后，BME280 的读数均出现偏差。", 0.18),
+            ("atlas/release-checklist.md", "出厂校准",
+             "第二版出厂前，核对 SHT45 和参考仪器的湿度读数。", 0.31),
+        ]
     ]
 
     def do_POST(self):
@@ -160,7 +200,7 @@ class Preview(BaseHTTPRequestHandler):
         body = self._body()
         if route == "/search":
             q = str(body.get("query", "") or "")
-            hits = self.SEARCH_HITS if q else []
+            hits = (self.SEARCH_HITS_ZH if self.chinese else self.SEARCH_HITS) if q else []
             text = "\n\n".join(
                 f"[{i}] {h['source']} > {h['section']}\n{h['text'][:500]}"
                 for i, h in enumerate(hits, 1)) or "(no results)"

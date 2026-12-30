@@ -22,14 +22,14 @@ loci はベクトル検索と BM25 を組み合わせ、回答に「ファイル
 
 [クイックスタート](#クイックスタート) · [Web コンソール](#web-コンソール) · [AI ツールとの接続](#ai-ツールとの接続) · [詳細ガイド（英語）](docs/guide.en.md)
 
-![loci コンソールと記憶ファイルのプレビュー](docs/assets/console-demo-light.png)
+![loci 開発者ワークスペースと Atlas の設計判断](docs/assets/console-demo-light.png)
 
 *実際の UI を架空のデモデータで撮影しています。個人の知識ベース、アカウント、API キーには接続していません。件数は説明用の値です。*
 
 <details>
-<summary>ダークテーマのプレビュー</summary>
+<summary>設計判断を検索して引用する（ダークモード）</summary>
 
-![loci console — dark theme, fictional demo data](docs/assets/console-demo-dark.png)
+![検索結果と引用元の段落](docs/assets/console-demo-dark.png)
 
 </details>
 

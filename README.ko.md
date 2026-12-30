@@ -22,14 +22,14 @@ loci는 벡터 검색과 BM25를 결합하고 답변에 `파일 > 섹션` 인용
 
 [빠른 시작](#빠른-시작) · [Web 콘솔](#web-콘솔) · [AI 도구 연결](#ai-도구-연결) · [상세 가이드 · 영어](docs/guide.en.md)
 
-![loci 콘솔과 기억 파일 미리보기](docs/assets/console-demo-light.png)
+![loci 개발자 작업 공간과 Atlas 프로젝트 결정](docs/assets/console-demo-light.png)
 
 *실제 UI에 가상의 데모 데이터를 넣어 촬영했습니다. 개인 지식 베이스, 계정, API 키에는 연결하지 않았으며 통계는 예시 값입니다.*
 
 <details>
-<summary>어두운 테마 미리보기</summary>
+<summary>결정 내용을 검색하고 인용하기 (다크 모드)</summary>
 
-![loci console — dark theme, fictional demo data](docs/assets/console-demo-dark.png)
+![검색 결과와 인용할 원문 단락](docs/assets/console-demo-dark.png)
 
 </details>
 

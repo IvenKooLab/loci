@@ -1,32 +1,22 @@
-# Console documentation screenshot
+# Console documentation screenshots
 
-`console-demo-light.png` and `console-demo-dark.png` show the **Dashboard** tab
-of the current console: the left sidebar (Dashboard / Search / Memories /
-Sources / Queries / Index / Audit), the range filter, the stat cards, top
-queries, zero-hit queries, chunks per source and the 14-day activity strip.
+The light screenshots show the developer workspace with the Atlas sensor
+decision open. The dark screenshots show the same decision in search with
+the evidence pane and citation action. The preview serves the shipped UI
+and fictional data only. Search hits and scores are fixed fixtures.
 
-Both are rendered from a static fixture page that imports the console's real
-`style.css` and reproduces its real markup — the classes, spacing and colours
-are the shipped ones, not a mock-up. The fixture data is fictional: 128
-queries, 482 chunks, an "aurora" sensor project, three source directories.
+Run from the repository root with Python 3.11+ and Playwright for Node.js
+with Chromium installed. In separate terminals run
 
-No production server, local config, personal memory, credential or vector
-index is involved. Counts and timestamps are illustrative, not benchmark
-evidence.
-
-**Known limitation:** these are rendered from the stylesheet rather than
-captured from a live browser session (the machine that regenerated them has no
-headless browser). Because `app.js` does not run, only the Dashboard tab is
-shown; the other tabs need a real browser to capture. If you regenerate them
-properly, use:
-
-```bash
-python scripts/preview_console.py --port 8877
+```sh
+python3 scripts/preview_console.py --port 18895
+node scripts/capture_console.cjs
 ```
 
-Open `http://127.0.0.1:8877/ui`, switch to English, then capture at 1280×820.
-The console itself currently supports English and Simplified Chinese; README
-translations do not imply additional UI language support.
+The capture script uses a 1280 × 800 viewport at 1.5× scale. Set
+`CHROME_PATH` to select a local Chrome executable. English, Japanese and
+Korean READMEs use the English UI. Both Chinese READMEs use the Simplified
+Chinese UI.
 
 ## `loci demo` card
 

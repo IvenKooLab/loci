@@ -31,14 +31,14 @@ loci combines vector search with BM25 and returns answers with `file > section` 
 
 [Quick start](#quick-start) · [MCP setup](#connect-your-ai-tools) · [Web console](#web-console) · [Usage guide](docs/guide.en.md) · [中文说明](README.zh-CN.md)
 
-![loci console — synthetic-data demo](docs/assets/console-demo-light.png)
+![loci developer workspace with an Atlas project decision](docs/assets/console-demo-light.png)
 
-*Actual console UI with fictional demo data. No personal knowledge base, account or API key is connected; counts are illustrative.*
+*The developer workspace and search view use fictional Atlas notes. Search results and scores are illustrative.*
 
 <details>
-<summary>Dark theme preview</summary>
+<summary>See how to find and cite the decision in dark mode</summary>
 
-![loci console — dark theme, fictional demo data](docs/assets/console-demo-dark.png)
+![Search results with the source passage and citation controls](docs/assets/console-demo-dark.png)
 
 </details>
 

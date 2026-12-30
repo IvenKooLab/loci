@@ -22,14 +22,14 @@ loci 結合向量檢索與 BM25，回答附上「檔案 > 章節」引用。檔�
 
 [快速開始](#快速開始) · [Web 管理介面](#web-管理介面) · [接入-ai-工具](#接入-ai-工具) · [詳細指南（簡中）](docs/guide.zh-CN.md)
 
-![loci 管理介面與記憶檔案預覽](docs/assets/console-demo-light.png)
+![loci 開發者工作台中的 Atlas 專案決策](docs/assets/console-demo-zh-light.png)
 
 *實際介面搭配虛構示範資料；未連接個人知識庫、帳號或金鑰。圖中的統計數字僅供展示。*
 
 <details>
-<summary>查看深色介面</summary>
+<summary>查看如何搜尋決策並複製引用（深色模式）</summary>
 
-![loci console — dark theme, fictional demo data](docs/assets/console-demo-dark.png)
+![深色搜尋畫面顯示原文段落與引用出處](docs/assets/console-demo-zh-dark.png)
 
 </details>
 
